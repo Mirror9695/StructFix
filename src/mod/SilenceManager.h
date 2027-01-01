@@ -236,6 +236,10 @@ private:
     // True when at least one held torch was classified as self-powered in the current
     // placement; only then does the hold end emit the "torch hold ended" notice.
     std::atomic<bool> mTorchSelfPowered{false};
+    // "Torch burnout hold in progress..." hint deferred because the self-powered
+    // classification was not yet settled when the silence notice was emitted; tick()
+    // re-checks it every tick until the classification lands or the hold ends.
+    std::atomic<bool> mTorchHintPending{false};
     int               mTorchLogBudget{0};
     std::atomic<bool> mDustHold{true};
     std::atomic<bool> mWaterlog{true};

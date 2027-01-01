@@ -753,6 +753,7 @@ void SilenceManager::clearObserverMuteOnExit() {
     mTorchHeld.store(0, std::memory_order_relaxed);
     mTorchSelfPowered.store(false, std::memory_order_relaxed);
     mTorchEndPending.store(false, std::memory_order_relaxed);
+    mTorchHintPending.store(false, std::memory_order_relaxed);
     mTorchEndLevel.store(nullptr, std::memory_order_relaxed);
     {
         std::lock_guard lock(mMutex);
@@ -784,6 +785,7 @@ void SilenceManager::enterPlacement(
     mTorchSelfPowered.store(false, std::memory_order_relaxed);
     mTorchLogBudget = 12;
     mTorchEndPending.store(false, std::memory_order_relaxed);
+    mTorchHintPending.store(false, std::memory_order_relaxed);
     mTorchEndLevel.store(nullptr, std::memory_order_relaxed);
     {
         std::lock_guard lock(mMutex);
@@ -1237,7 +1239,19 @@ void SilenceManager::tick(::Level* level) {
                     mTorchEndPending.store(true, std::memory_order_relaxed);
                 }
             }
+        } else if (mTorchHintPending.load(std::memory_order_relaxed)
+                   && mTorchSelfPowered.load(std::memory_order_relaxed)
+                   && mTorchHeld.load(std::memory_order_relaxed) > 0) {
+            // The silence notice ran before the self-powered classification settled;
+            // fire the deferred hint now that all three conditions hold.
+            if (filterEnabled()) {
+                broadcastLocalized(level, "烧火把保持中...", "Torch burnout hold in progress...");
+            }
+            mTorchHintPending.store(false, std::memory_order_relaxed);
         }
+    } else if (mTorchHintPending.exchange(false, std::memory_order_relaxed)) {
+        // Hold ended before the classification could confirm self-powered: the
+        // "hold ended" notice (or silence) already covers the outcome, drop the hint.
     }
     if (mTorchEndPending.exchange(false, std::memory_order_relaxed)) {
         ::Level* torchLevel = mTorchEndLevel.exchange(nullptr, std::memory_order_relaxed);
@@ -1400,8 +1414,17 @@ void SilenceManager::tick(::Level* level) {
         }
         if (filterEnabled()) {
             broadcastLocalized(level, "静默结束", "Silence ended");
+            // Hint while the torch hold outlives the silence windows. The
+            // self-powered classification settles a redstone tick or two after the
+            // clamp, so it may not be ready yet: defer to tick() instead of losing
+            // the hint to that race. Structures without self-powered torches never
+            // get the hint.
             if (torchHoldWindowActive() && torchHeldCount() > 0) {
-                broadcastLocalized(level, "烧火把保持中...", "Torch burnout hold in progress...");
+                if (mTorchSelfPowered.load(std::memory_order_relaxed)) {
+                    broadcastLocalized(level, "烧火把保持中...", "Torch burnout hold in progress...");
+                } else {
+                    mTorchHintPending.store(true, std::memory_order_relaxed);
+                }
             }
         }
     }
