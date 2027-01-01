@@ -6,8 +6,8 @@
     - Must run in PowerShell (xmake -P in Git Bash misdetects mingw).
     - Default: xmake -y -> verify version/build output. Deployment only happens with -DeployDir.
     - -DeployDir <path>: copy structfix.dll / manifest.json / structfix.pdb into a mods\structfix directory
-      and verify the deployed SHA-256 and manifest version. Refuses to overwrite while Minecraft.Windows
-      is running unless -StopGame is given.
+      and verify the deployed SHA-256 and manifest version. If Minecraft.Windows is still running it is
+      terminated first (Stop-Process -Force) so the DLL can be replaced.
     - -Package (explicit approval): creates bin\structfix-<version>.zip importable in LeviLauncher
       (top-level manifest.json + structfix.dll only; no PDB / config / shots). Prints ZIP SHA-256,
       record it in CHANGELOG.md.
@@ -25,8 +25,7 @@ param(
     [switch]$Package,     # optional: create release zip (default off; requires user approval)
     [switch]$NoBuild,     # optional: skip xmake -y, use current build output
     [switch]$Check,       # optional: read-only checks only, no build/deploy/package
-    [string]$DeployDir = '', # optional: mods\structfix directory to deploy into (default: no deploy)
-    [switch]$StopGame     # optional: allow closing Minecraft.Windows before deploying
+    [string]$DeployDir = '' # optional: mods\structfix directory to deploy into (default: no deploy; stops a running game)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -178,14 +177,18 @@ Write-Host "[2/4] Version: $ver | DLL SHA256: $srcHash"
 if ($dst) {
     $running = Get-Process -Name 'Minecraft.Windows' -ErrorAction SilentlyContinue
     if ($running) {
-        if (-not $StopGame) {
-            throw 'Minecraft.Windows is running; close the game first or pass -StopGame to let this script close it'
-        }
+        Write-Host '      Minecraft.Windows is running: terminating it before deploy...'
         Stop-Process -Name 'Minecraft.Windows' -Force -ErrorAction SilentlyContinue
-        try { Wait-Process -Name 'Minecraft.Windows' -Timeout 15 -ErrorAction Stop } catch { }
+        # Poll until the terminated process is really gone (Wait-Process can race with teardown).
+        $deadline = (Get-Date).AddSeconds(20)
+        while ((Get-Process -Name 'Minecraft.Windows' -ErrorAction SilentlyContinue) -and ((Get-Date) -lt $deadline)) {
+            Start-Sleep -Milliseconds 300
+        }
         if (Get-Process -Name 'Minecraft.Windows' -ErrorAction SilentlyContinue) {
             throw 'Minecraft.Windows is still running; cannot deploy'
         }
+        # Give the OS a moment to release file handles of the terminated process.
+        Start-Sleep -Milliseconds 500
     }
     if (-not (Test-Path -LiteralPath $dst)) { New-Item -ItemType Directory -Path $dst -Force | Out-Null }
 

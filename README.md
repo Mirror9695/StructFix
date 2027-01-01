@@ -26,7 +26,7 @@ xmake -y
 powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1
 # 一致性校验：版本 5 处同步 + 发布 zip 与 CHANGELOG 校验
 powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Check
-# 构建并部署到实例目录（游戏运行中需加 -StopGame 才会关闭游戏）
+# 构建并部署到实例目录（若游戏仍在运行，脚本会先结束 Minecraft.Windows）
 powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1 -DeployDir "<实例>\mods\structfix"
 # 打包发布 zip（确认后执行，SHA-256 记入 CHANGELOG）
 powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1 -NoBuild -Package
