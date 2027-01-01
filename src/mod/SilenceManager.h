@@ -97,6 +97,17 @@ public:
     // Record the tight bounding box of a structure load (called at enterPlacement,
     // tightened to the cells actually written).
     void setPlacementRange(int dim, ::BlockPos const& min, ::BlockPos const& max);
+    // Structure-load torch silence: Bedrock burns out a self-powered redstone torch
+    // after its counter passes 16 (the 16 toggles / 1.6 s half-pulse burst). A freshly
+    // loaded torch gets a brand-new circuit capacitor at count 0, so a torch saved
+    // burned out (unlit) starts the whole half-pulse burst again. Hold unlit redstone
+    // torches inside the placement range at the "just burned out" counter value for a
+    // short window after placement, so the counter walks to the re-ignitable state
+    // silently (dark, no output) instead of pulsing. Returns how many were seeded on
+    // this call.
+    int  holdLoadingTorchBurnout(::BlockSource& region);
+    bool torchHoldWindowActive() const;
+    int  torchHeldCount() const { return mTorchHeld.load(std::memory_order_relaxed); }
     // True when `pos` is inside the currently recorded placement range.
     bool inPlacementRange(::BlockSource const& region, ::BlockPos const& pos) const;
 
@@ -197,6 +208,9 @@ private:
     std::atomic<int>  mFreezeTicks{2};
     std::atomic<int>  mObserverTicks{4};
     std::atomic<int>  mObserverTicksLeft{0};
+    std::atomic<int>  mTorchHoldTicksLeft{0};
+    std::atomic<int>  mTorchHeld{0};
+    int               mTorchLogBudget{0};
     std::atomic<bool> mDustHold{true};
     std::atomic<bool> mWaterlog{true};
     // Pattern-created mobs (snow/iron golem, wither) are suppressed while a structure

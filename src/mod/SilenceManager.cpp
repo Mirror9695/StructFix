@@ -35,6 +35,7 @@
 #include "mc/world/redstone/circuit/components/CircuitComponentType.h"
 #include "mc/world/redstone/circuit/components/ComparatorCapacitor.h"
 #include "mc/world/redstone/circuit/components/ProducerComponent.h"
+#include "mc/world/redstone/circuit/components/RedstoneTorchCapacitor.h"
 #include "mc/world/level/levelgen/structure/StructureSettings.h"
 
 namespace structfix {
@@ -465,6 +466,75 @@ bool SilenceManager::inPlacementRange(::BlockSource const& region, ::BlockPos co
         && pos.z >= mRangeMinZ.load(std::memory_order_relaxed) && pos.z <= mRangeMaxZ.load(std::memory_order_relaxed);
 }
 
+bool SilenceManager::torchHoldWindowActive() const {
+    if (!filterEnabled()) {
+        return false;
+    }
+    return g_placementDepth > 0 || mTorchHoldTicksLeft.load(std::memory_order_relaxed) > 0;
+}
+
+int SilenceManager::holdLoadingTorchBurnout(::BlockSource& region) {
+    if (!torchHoldWindowActive()) {
+        return 0;
+    }
+    if (!mRangeValid.load(std::memory_order_relaxed)) {
+        return 0;
+    }
+    if (static_cast<int>(region.getDimensionId()) != mRangeDim.load(std::memory_order_relaxed)) {
+        return 0;
+    }
+    ::Dimension&     dim    = region.mDimension;
+    ::CircuitSystem* system = dim.mCircuitSystem.get();
+    if (system == nullptr) {
+        return 0;
+    }
+    int held = 0;
+    for (auto const& entry : system->mSceneGraph->mAllComponents) {
+        auto const& pos = entry.first;
+        if (!inPlacementRange(region, pos)) {
+            continue;
+        }
+        ::BaseCircuitComponent* component = entry.second.get();
+        if (component == nullptr) {
+            continue;
+        }
+        if (component->getCircuitComponentType() != ::CircuitComponentType::RedstoneTorchCapacitor) {
+            continue;
+        }
+        // Only unlit torches need the hold: a lit torch is a normal light source (or a
+        // structure saved mid-burst). Seeding normal lit torches would wrongly keep
+        // them dark, so they are left alone.
+        ::Block const& block = region.getBlock(pos);
+        if (block.getTypeName().find("unlit_redstone_torch") == std::string::npos) {
+            continue;
+        }
+        auto* torch = static_cast<::RedstoneTorchCapacitor*>(component);
+        if (torch->mCanReigniteFromBurnout) {
+            continue;
+        }
+        // Already past the half-pulse range (a burnt-out counter, or one we already
+        // held): let the vanilla state machine keep walking it to 33 on its own.
+        if (torch->mSelfPowerCount >= 17) {
+            continue;
+        }
+        int const before                = torch->mSelfPowerCount;
+        torch->mSelfPowerCount          = 17;
+        torch->mCanReigniteFromBurnout  = false;
+        ++held;
+        mTorchHeld.fetch_add(1, std::memory_order_relaxed);
+        if (mTorchLogBudget > 0) {
+            --mTorchLogBudget;
+            if (auto mod = ::ll::mod::NativeMod::current()) {
+                mod->getLogger().info(
+                    "[StructFix] torch burnout held at ({},{},{}) selfPowerCount {} -> 17 (unlit)",
+                    pos.x, pos.y, pos.z, before
+                );
+            }
+        }
+    }
+    return held;
+}
+
 bool SilenceManager::isObserverSilencedAt(::BlockSource const& region, ::BlockPos const& pos) const {
     if (!filterEnabled()) {
         return false;
@@ -579,6 +649,7 @@ void SilenceManager::clearObserverMuteOnExit() {
     mLastLevel.store(nullptr, std::memory_order_relaxed);
     mObserverLevel.store(nullptr, std::memory_order_relaxed);
     mObserverTicksLeft.store(0, std::memory_order_relaxed);
+    mTorchHoldTicksLeft.store(0, std::memory_order_relaxed);
     mRangeValid.store(false, std::memory_order_relaxed);
     clearFreezeZones();
 }
@@ -596,6 +667,11 @@ void SilenceManager::enterPlacement(
     g_currentZoneId = 0;
     g_placedComparators.clear();
     g_placementLevel = &region.getLevel();
+    // Fixed short hold window for unlit redstone torches (independent of observerTicks);
+    // 40 gt = 2 s covers the full 1.6 s half-pulse range plus circuit-graph lag.
+    mTorchHoldTicksLeft.store(40, std::memory_order_relaxed);
+    mTorchHeld.store(0, std::memory_order_relaxed);
+    mTorchLogBudget = 12;
 
     if (!filterEnabled()) {
         return;
@@ -1031,6 +1107,17 @@ void SilenceManager::pinZone(FreezeZone& zone) {
 void SilenceManager::tick(::Level* level) {
     mLastLevel.store(level, std::memory_order_relaxed);
     ++mWorldTick;
+
+    if (mTorchHoldTicksLeft.load(std::memory_order_relaxed) > 0) {
+        if (mTorchHoldTicksLeft.fetch_sub(1, std::memory_order_relaxed) == 1) {
+            int const held = mTorchHeld.load(std::memory_order_relaxed);
+            if (held > 0) {
+                if (auto mod = ::ll::mod::NativeMod::current()) {
+                    mod->getLogger().info("[StructFix] torch burnout hold ended: {} torch(es) held", held);
+                }
+            }
+        }
+    }
 
     ::Level* observerEnded = nullptr;
     if (mObserverTicksLeft.load(std::memory_order_relaxed) > 0) {

@@ -585,6 +585,7 @@ LL_AUTO_TYPE_INSTANCE_HOOK(
             clearStaleWaterloggedCells(region);
         }
         sm.finishPlacement(region);
+        sm.holdLoadingTorchBurnout(region);
         g_serverTickAtPlacement.store(g_serverTick.load(std::memory_order_relaxed), std::memory_order_relaxed);
     }
     if (!outer) {
@@ -594,7 +595,7 @@ LL_AUTO_TYPE_INSTANCE_HOOK(
     if (g_logEnabled.load(std::memory_order_relaxed)) {
         auto& logger = ::ll::mod::NativeMod::current()->getLogger();
         logger.info(
-            "[StructFix] structure placed at ({},{},{}): {} setBlock, extra={}, waterCleared={} vanillaWaterlog={} dustHeld={}, neighborSuppressed={}, windows={}, freeze={}gt, observer={}gt, zones={}",
+            "[StructFix] structure placed at ({},{},{}): {} setBlock, extra={}, waterCleared={} vanillaWaterlog={} dustHeld={}, neighborSuppressed={}, windows={}, freeze={}gt, observer={}gt, zones={}, torchesHeld={}",
             position.x, position.y, position.z,
             g_windowSetBlocks,
             g_windowExtraSet,
@@ -602,7 +603,7 @@ LL_AUTO_TYPE_INSTANCE_HOOK(
             g_waterlogForcedCount.load(std::memory_order_relaxed),
             g_dustHoldCount.load(std::memory_order_relaxed),
             g_windowNeighborsSuppressed, windows,
-            sm.freezeTicks(), sm.observerTicks(), sm.activeZoneCount()
+            sm.freezeTicks(), sm.observerTicks(), sm.activeZoneCount(), sm.torchHeldCount()
         );
     }
 }
@@ -623,6 +624,11 @@ LL_AUTO_TYPE_INSTANCE_HOOK(
     bool const active = region != nullptr && sm.filterEnabled() && sm.activeZoneCount() > 0;
     if (active) {
         sm.pinComparatorCapacitors(*region);
+    }
+    if (region != nullptr && sm.filterEnabled()) {
+        // Self-powered (burnout) torches loaded unlit must not restart their 1.6 s
+        // half-pulse burst from a fresh capacitor counter (issue #1).
+        sm.holdLoadingTorchBurnout(*region);
     }
     origin(region);
     if (active) {
@@ -645,6 +651,9 @@ LL_AUTO_TYPE_INSTANCE_HOOK(
     // Keep running the scene-graph update so player edits rebuild connections for
     // redstone wire / repeaters / comparators.
     origin(region, chunkPos);
+    if (sm.filterEnabled()) {
+        sm.holdLoadingTorchBurnout(region);
+    }
     if (sm.filterEnabled() && sm.activeZoneCount() > 0) {
         // The dependency pass (container detection) runs before the capacitor phase;
         // re-apply the virtual value right after it so a missing container cannot
