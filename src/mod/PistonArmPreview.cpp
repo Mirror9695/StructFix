@@ -1158,18 +1158,26 @@ constexpr float kPi = 3.14159265358979323846f;
 constexpr float kPx = 1.0f / 16.0f;
 
 // Fixed-face brightness table, keyed by the WORLD normal (after facing + roll)
-// so "up bright / down dark" holds for every piston facing.  Tuned in-game
-// against the arm texture; do not merge with the block shadeQuad table (1.00 /
-// 0.74 / 0.82 / 0.92), which was calibrated separately for block materials.
-// Final table: +Y 1.00 | -Y 0.42 | +-X 0.60 | +-Z 0.82 | other 1.00.
-
-// brightness by the face normal in the WORLD frame (after facing + roll).
+// so "up bright / down dark" holds for every piston facing.  MEASURED
+// (2027-01-02 F9 shots, two opposing test arms): the arm material receives NO
+// directional term from the shader at all -- the same
+// physical face of the two arms renders identical raw luminance (big-face
+// 130.7 vs 130.7, tops 131.3 vs 131.5), i.e. flat.  The vanilla entity-VS
+// shade term this path inherits only keys off N.y * TILE_LIGHT_COLOR.w, and
+// side faces have N.y = 0, so side contrast must come entirely from this CPU
+// table.  Values = the classic vanilla terrain table (the exact
+// table the block path carries baked in its vertex colours, measured 1.0 /
+// 0.800 / 0.600 on the same shots): +Y 1.0 | -Y 0.5 | +-X 0.6 | +-Z 0.8.
+// (History: in-game-tuned 1.00/0.42/0.60/0.82 -> noon entity-VS table
+// 1.0/0.45/0.625/0.825 with an ON handoff to the shader -> that handoff left
+// arms completely flat in the ON mode, which read as "arm too bright, low
+// contrast" -> classic table in both modes.)
 float faceBrightness(glm::vec3 const& nWorld) {
     float const ny = nWorld.y;
-    if (ny > 0.5f) return 1.00f;
-    if (ny < -0.5f) return 0.42f;
-    if (std::abs(nWorld.x) > 0.9f) return 0.60f;
-    if (std::abs(nWorld.z) > 0.9f) return 0.82f;
+    if (ny > 0.5f) return 1.0f;
+    if (ny < -0.5f) return 0.5f;
+    if (std::abs(nWorld.x) > 0.9f) return 0.6f;
+    if (std::abs(nWorld.z) > 0.9f) return 0.8f;
     return 1.0f;
 }
 
@@ -1376,11 +1384,10 @@ void appendArmGeometry(::mce::MeshData& data, int facing, float ext, glm::vec3 c
             };
             data.mPositions->push_back(q[k] + offset);
             data.mColors->push_back(col);
-            // unified directional-light switch now covers piston arms
-            // too.  ON = the same world normal that drives faceBrightness(nW);
-            // OFF = constant up (fixed face-brightness table only), the old look.
-            data.mNormals->push_back(
-                ::structfix::max_preview::directionLight() ? glm::vec4{nW, 0.0f} : glm::vec4{0, 1, 0, 0});
+            // Real world normal.  (The old directionLight-off flattened
+            // up-normal branch is gone; the vertex colour carries the whole
+            // classic face table either way.)
+            data.mNormals->push_back(glm::vec4{nW, 0.0f});
             data.mTextureUVs[0]->emplace_back(uv.x, uv.y);
             data.mTextureUVs[1]->emplace_back(0.0f, 0.0f);
             data.mTextureUVs[2]->emplace_back(0.0f, 0.0f);
@@ -1732,7 +1739,7 @@ void drawPistonArmsBatch(::MinecraftUIRenderContext& context, ::ScreenContext& s
 
         // --- 2. per group: build template, then emit all arms in ONE mesh --
         // Template cache: last built (facing, extMilli) -> local vertices.
-        struct Template { int facing = -1; int extMilli = -1; bool dirLight = false;
+        struct Template { int facing = -1; int extMilli = -1;
             std::vector<::glm::vec3> pos; std::vector<::glm::vec4> nrm; std::vector<uint> col; std::vector<::glm::vec2> uv0, uv1; };
         static Template tmpl;
         auto buildTemplate = [&](int facing, float ext) {
@@ -1747,7 +1754,6 @@ void drawPistonArmsBatch(::MinecraftUIRenderContext& context, ::ScreenContext& s
             tmpl.pos = *td.mPositions; tmpl.nrm = *td.mNormals; tmpl.col = *td.mColors;
             tmpl.uv0 = *td.mTextureUVs[0]; tmpl.uv1 = *td.mTextureUVs[1];
             tmpl.facing = facing; tmpl.extMilli = static_cast<int>(std::lround(ext * 1000.0f));
-            tmpl.dirLight = ::structfix::max_preview::directionLight();
         };
 
         int g = 0;
@@ -1764,9 +1770,7 @@ void drawPistonArmsBatch(::MinecraftUIRenderContext& context, ::ScreenContext& s
                 ++ge;
             int const nArms = ge - g + 1;
 
-            if (tmpl.facing != fac || tmpl.extMilli != em
-                || tmpl.dirLight != ::structfix::max_preview::directionLight())
-                buildTemplate(fac, ext);
+            if (tmpl.facing != fac || tmpl.extMilli != em) buildTemplate(fac, ext);
             std::size_t const nLocal = tmpl.pos.size();
             if (nLocal == 0) { g = ge + 1; continue; }
             // appendArmGeometry emits the arm in its LOCAL frame (+Y = push
@@ -2014,16 +2018,9 @@ void drawMovingBlocksBatch(
                 }
             }
             size_t const to = poss.size();
-            // directional-light switch (same state the static mesh
-            // build reads).  OFF = no real face normals: the normal stream of
-            // every moving-block quad is flattened to the same constant up
-            // vector the static mesh uses, so no normal-based light reaches
-            // the proxy.  ON = the tessellator's real face normals are kept and
-            // the static mesh keeps them too -> both shaded identically.
-            if (!::structfix::max_preview::directionLight()) {
-                auto& nrm = *data.mNormals;
-                ::structfix::preview::flattenNormalsToUp(nrm, from, to);
-            }
+            // (The old directionLight-off flatten-to-up branch for moving-block
+            // proxies is gone with the switch itself; vertex colours carry the
+            // whole classic face table.)
             if (cols.size() == to) {
                 for (size_t q = from; q + 4 <= to; q += 4) {
                     glm::vec3 n = glm::cross(poss[q + 1] - poss[q], poss[q + 2] - poss[q]);

@@ -55,6 +55,7 @@
 #include "mc/client/gui/controls/UIControl.h"
 #include "mc/client/gui/controls/VisualTree.h"
 #include "mc/client/gui/controls/renderers/StructureVolumeRenderer.h"
+#include "mc/client/gui/screens/FocusManager.h"
 #include "mc/client/gui/screens/ScreenContext.h"
 #include "mc/client/gui/screens/ScreenView.h"
 #include "mc/client/gui/screens/ScreenController.h"
@@ -172,11 +173,19 @@ std::atomic<bool> g_bboxInF10{false};
 // default ON).  When OFF the window hands rendering back to the vanilla
 // StructureVolumeRenderer (origin) and F10 / mouse control are ignored.
 std::atomic<bool> g_previewEnabled{true};
-// unified directional-light switch (static block mesh + moving-block
-// proxy).  g_dirLightEpoch is bumped on every change so the rebuild test and
-// the MB draw/hash key notice a switch without touching the mesh otherwise.
-std::atomic<bool>     g_dirLight{false};
+// shading-relevant mesh version.  g_dirLightEpoch was once bumped by the
+// direction-light switch; that switch is gone (2027-01-02: measured that the
+// engine bakes the classic face table into cached chunk colours regardless,
+// so both modes rendered identically and the toggle was a visual no-op).
+// It is still bumped on every AO ("smooth lighting") change so the rebuild
+// test and the MB draw/hash key notice a switch without touching the mesh
+// otherwise.
 std::atomic<unsigned> g_dirLightEpoch{0};
+// per-vertex ambient occlusion for the static mesh ("smooth lighting").
+// Baked into vertex colours at build time; toggling it bumps the SAME
+// g_dirLightEpoch (the epoch now means "shading-relevant mesh version"),
+// which forces the full rebuild the AO bake needs.
+std::atomic<bool> g_smoothLight{false};
 void logLine(std::string const& text);
 // True while the F10 block-entity pass draws (declared here so the inline
 // helpers above the anon namespace can use it; defined below).
@@ -1381,13 +1390,270 @@ std::atomic<bool> g_editorScreenActive{false};
 // v15.10: /structfix rule preview resetview on|off (default ON, runtime only).
 std::atomic<bool> g_resetViewOnExit{true};
 
+std::atomic<int>   g_activeViewPreset{-1}; // index into kViewPresets; -1 = free view
+// Resolved landing angle of the active preset (KeepYaw resolved at enter
+// time).  Blender semantics: a same-key press while the view still sits on
+// this landing flips to the opposite side of the same axis (like pressing
+// Numpad-7 twice for Top->Bottom); a key whose view has been rotated away
+// (by F) re-enters the preset instead.
+std::atomic<float> g_activePresetYaw{kDefaultYaw};
+std::atomic<float> g_activePresetPitch{kDefaultPitch};
+
+// View transition animation.  UI-thread-only state: the key, mouse and
+// BeforeUIRender events all arrive on the client thread (same assumption the
+// drag state above already relies on).  ease-out cubic; yaw travels the
+// shortest arc (e.g. 350 -> 10 turns 20 degrees, not 340).
+struct ViewAnimState {
+    bool               active    = false;
+    float              fromYaw   = 0.0f;
+    float              fromPitch = 0.0f;
+    float              toYaw     = 0.0f;
+    float              toPitch   = 0.0f;
+    unsigned long long t0Ms      = 0;
+};
+ViewAnimState              g_viewAnim;
+constexpr unsigned long long kViewAnimMs = 150;
+
+float normYaw(float yaw) {
+    float y = std::fmod(yaw + 360.0f, 360.0f);
+    if (y < 0.0f) y += 360.0f;
+    return y;
+}
+
+// Logical (discrete) view = the animation's destination while in flight, else
+// the live angles.  Accumulating operations (F chains, KeepYaw, same-key
+// flip checks) must base on this so mid-flight presses never inherit
+// fractional interpolated angles.
+float logicalYaw() {
+    return g_viewAnim.active ? normYaw(g_viewAnim.toYaw)
+                             : normYaw(g_yaw.load(std::memory_order_relaxed));
+}
+float logicalPitch() {
+    return g_viewAnim.active ? g_viewAnim.toPitch
+                             : g_pitch.load(std::memory_order_relaxed);
+}
+
+void cancelViewAnim() { g_viewAnim.active = false; }
+
+void startViewAnim(float toYaw, float toPitch) {
+    float const fromYaw   = g_yaw.load(std::memory_order_relaxed);
+    float const fromPitch = g_pitch.load(std::memory_order_relaxed);
+    float       dy        = normYaw(toYaw) - normYaw(fromYaw);
+    if (dy > 180.0f) dy -= 360.0f;
+    else if (dy < -180.0f) dy += 360.0f;
+    float const dp = std::clamp(toPitch, -90.0f, 90.0f) - fromPitch;
+    g_viewAnim.fromYaw   = fromYaw;
+    g_viewAnim.fromPitch = fromPitch;
+    g_viewAnim.toYaw     = fromYaw + dy; // shortest arc, un-normalized target
+    g_viewAnim.toPitch   = std::clamp(toPitch, -90.0f, 90.0f);
+    if (std::fabs(dy) < 0.01f && std::fabs(dp) < 0.01f) {
+        // No meaningful travel: land immediately instead of a 150ms no-op.
+        g_yaw.store(normYaw(toYaw), std::memory_order_relaxed);
+        g_pitch.store(g_viewAnim.toPitch, std::memory_order_relaxed);
+        g_viewAnim.active = false;
+        return;
+    }
+    g_viewAnim.t0Ms   = nowMs();
+    g_viewAnim.active = true;
+}
+
+void advanceViewAnimation() {
+    if (!g_viewAnim.active) return;
+    float const t = static_cast<float>(
+        static_cast<double>(nowMs() - g_viewAnim.t0Ms) / static_cast<double>(kViewAnimMs)
+    );
+    if (t >= 1.0f) {
+        g_yaw.store(normYaw(g_viewAnim.toYaw), std::memory_order_relaxed);
+        g_pitch.store(g_viewAnim.toPitch, std::memory_order_relaxed);
+        g_viewAnim.active = false;
+        return;
+    }
+    float const e = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t); // ease-out cubic
+    g_yaw.store(g_viewAnim.fromYaw + (g_viewAnim.toYaw - g_viewAnim.fromYaw) * e,
+                std::memory_order_relaxed);
+    g_pitch.store(g_viewAnim.fromPitch + (g_viewAnim.toPitch - g_viewAnim.fromPitch) * e,
+                  std::memory_order_relaxed);
+}
+
 void resetPreviewView(char const* reason) {
+    // Cancel first, even when the reset itself is disabled: a stale active
+    // animation would otherwise snap the view to its old target on the next
+    // editor entry (advanceViewAnimation would land it long after t>=1).
+    cancelViewAnim();
     if (!g_resetViewOnExit.load(std::memory_order_relaxed)) return;
     g_yaw.store(kDefaultYaw, std::memory_order_relaxed);
     g_pitch.store(kDefaultPitch, std::memory_order_relaxed);
     g_zoom.store(kDefaultZoom, std::memory_order_relaxed);
+    g_activeViewPreset.store(-1, std::memory_order_relaxed);
     logLine(fmt::format("view reset on structure-screen exit ({}) -> yaw={:.1f} pitch={:.1f} zoom={:.2f}",
                         reason, kDefaultYaw, kDefaultPitch, kDefaultZoom));
+}
+
+// ---------------------------------------------------------------------------
+// View preset hotkeys (1-6 / 0) and face flip (F).
+//
+// Angles follow the eyeDir() convention: yaw 0 = viewed from +Z (south),
+// 90 = +X (east), 180 = -Z (north), 270 = -X (west); pitch +90 = top,
+// -90 = bottom.  kViewKeepYaw keeps the current yaw for top/bottom so the
+// in-picture compass direction does not jump.  Semantics follow Blender's
+// viewpoint keys: a view key aligns to its axis; pressing the SAME key again
+// while on that axis flips to the opposite side (Top -> Bottom, South ->
+// North, like Blender's repeat/Ctrl-Numpad behavior).  The default iso view
+// (0) has no opposite, so pressing 0 again is a no-op.  F is a plain +90 yaw
+// orbit step (four presses = full turn); when the landing angle is a cardinal
+// preset at pitch 0 it is claimed as the active preset - the view has aligned
+// itself to that axis.  All preset/flip transitions play a short ease-out
+// animation advanced from BeforeUIRenderEvent each frame; dragging or a new
+// key press mid-flight takes over immediately.  Dragging also drops the
+// preset state (like Blender's orbit making the view "User").
+// Digit/flip keys are ignored while keyboard focus sits on a text edit
+// control of the editor screen, so naming a structure keeps typing digits.
+// ---------------------------------------------------------------------------
+constexpr float kViewKeepYaw = -1000.0f;
+struct ViewPresetSpec {
+    int         keyCode; // Win32 virtual key
+    float       yaw;
+    float       pitch;
+    char const* label;
+};
+constexpr ViewPresetSpec kViewPresets[] = {
+    {0x31, 0.0f,           0.0f,   "south"},   // 1
+    {0x32, 90.0f,          0.0f,   "east"},    // 2
+    {0x33, 180.0f,         0.0f,   "north"},   // 3
+    {0x34, 270.0f,         0.0f,   "west"},    // 4
+    {0x35, kViewKeepYaw,   90.0f,  "top"},     // 5
+    {0x36, kViewKeepYaw,  -90.0f,  "bottom"},  // 6
+    {0x30, kDefaultYaw, kDefaultPitch, "default"}, // 0 back to the iso default
+};
+constexpr int kViewFlipKeyCode = 0x46; // F
+
+// Called whenever the user rotates the view by hand: like Blender's orbit
+// making the view "User", the axis-aligned preset state is dropped.  Both
+// drag paths rotate first and call this after, so cancelling the animation
+// here hands control over from wherever the interpolation currently sits.
+void markFreeView() {
+    cancelViewAnim();
+    g_activeViewPreset.store(-1, std::memory_order_relaxed);
+}
+
+// True when the view still sits on preset idx's landing angle, so a same-key
+// press means "flip to the opposite side of this axis".  F moves yaw without
+// touching preset state; once the view has been rotated off the landing the
+// same key must re-enter the preset instead.  KeepYaw presets (top/bottom)
+// only pin pitch - a rotated top view is still "at top".
+bool presetTargetHeld(int idx) {
+    if (std::fabs(g_activePresetPitch.load(std::memory_order_relaxed) - logicalPitch())
+        >= 0.01f) return false;
+    if (kViewPresets[idx].yaw == kViewKeepYaw) return true;
+    float d = std::fabs(normYaw(g_activePresetYaw.load(std::memory_order_relaxed)) - logicalYaw());
+    if (d > 180.0f) d = 360.0f - d;
+    return d < 0.01f;
+}
+
+void applyViewPreset(int idx) {
+    int const cur = g_activeViewPreset.load(std::memory_order_relaxed);
+    if (cur == idx && presetTargetHeld(idx)) {
+        // Blender semantics: pressing the same viewpoint key while already on
+        // that axis flips to the opposite side of the same axis (Top ->
+        // Bottom, South -> North, ...).  The default iso view has no
+        // opposite; pressing 0 again is a no-op.
+        constexpr int kOpposite[7] = {2, 3, 0, 1, 5, 4, -1};
+        int const opp = kOpposite[idx];
+        if (opp < 0) return;
+        applyViewPreset(opp); // re-enters through the normal path below
+        return;
+    }
+    ViewPresetSpec const& p = kViewPresets[idx];
+    float yaw = p.yaw;
+    if (yaw == kViewKeepYaw) yaw = logicalYaw();
+    // Preset state flips at once (with the resolved landing angle); the
+    // animation below is purely visual, so a same-key press mid-flight still
+    // sees the view "on target" and correctly flips to the opposite side.
+    g_activeViewPreset.store(idx, std::memory_order_relaxed);
+    g_activePresetYaw.store(normYaw(yaw), std::memory_order_relaxed);
+    g_activePresetPitch.store(std::clamp(p.pitch, -90.0f, 90.0f), std::memory_order_relaxed);
+    // Zoom is intentionally NOT touched by presets (user request 2027-01-02):
+    // 0-6 only align the view angle, the current wheel zoom stays.
+    startViewAnim(yaw, p.pitch);
+    logLine(fmt::format("[ViewHotkey] preset {} {} -> yaw={:.1f} pitch={:.1f}",
+                        idx, p.label, g_yaw.load(), g_pitch.load()));
+}
+
+// F rotates the view 90 degrees around the vertical axis (four presses return
+// to the start, chaining south -> east -> north -> west).  When the landing
+// angle matches a cardinal preset at pitch 0, that preset is claimed so the
+// Blender-style same-key toggle keeps working; at any other pitch the view
+// simply keeps its current preset state (top/bottom) or stays free.  Mid-
+// flight presses accumulate from the logical destination angle, so repeated
+// taps always land on clean 90-degree multiples.
+void flipViewFace() {
+    float const fromYaw   = logicalYaw();
+    float const pitch     = logicalPitch();
+    float const targetYaw = normYaw(fromYaw + 90.0f);
+    int         claim     = -1;
+    if (pitch == 0.0f) { // exact: preset cardinals and animation endpoints store 0.0f
+        for (int i = 0; i < 4; ++i) {
+            if (std::fabs(normYaw(kViewPresets[i].yaw) - targetYaw) < 0.01f) {
+                claim = i;
+                break;
+            }
+        }
+    }
+    if (claim >= 0) {
+        // F lands exactly on the claimed preset's canonical angle: claim it
+        // (with its landing) so a same-key press flips to the opposite side.
+        g_activeViewPreset.store(claim, std::memory_order_relaxed);
+        g_activePresetYaw.store(targetYaw, std::memory_order_relaxed);
+        g_activePresetPitch.store(pitch, std::memory_order_relaxed);
+    }
+    startViewAnim(targetYaw, pitch);
+    logLine(fmt::format("[ViewHotkey] flip90 -> yaw={:.1f} pitch={:.1f} preset={}",
+                        targetYaw, pitch, claim));
+}
+
+// True when the editor screen's keyboard focus sits on a control whose name
+// looks like a text edit box (heuristic; names are logged capped for tuning).
+bool textEditHasFocus() {
+    ::ScreenView* view = g_currentScreenView;
+    if (!view) return false;
+    try {
+        auto focused = view->mFocusManager->mFocusedControl.lock();
+        if (!focused) return false;
+        std::string const& name = focused->mName.get();
+        if (name.empty()) return false;
+        static std::atomic<int> sLogged{0};
+        if (::structfix::preview::diagLogCapped(sLogged, 16)) {
+            logLine(fmt::format("[ViewHotkey] focused control: '{}'", name));
+        }
+        std::string lower;
+        lower.reserve(name.size());
+        for (char c : name) lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        return lower.find("text") != std::string::npos || lower.find("edit") != std::string::npos
+            || lower.find("input") != std::string::npos;
+    } catch (...) {
+        return false;
+    }
+}
+
+// Returns true when the key was consumed (caller cancels the event).
+bool handleViewHotkey(int keyCode) {
+    if (keyCode == kViewFlipKeyCode) {
+        if (textEditHasFocus()) return false;
+        flipViewFace();
+        return true;
+    }
+    int idx = -1;
+    for (int i = 0; i < static_cast<int>(std::size(kViewPresets)); ++i) {
+        if (kViewPresets[i].keyCode == keyCode) {
+            idx = i;
+            break;
+        }
+    }
+    if (idx < 0) return false;
+    if (!g_previewEnabled.load(std::memory_order_relaxed)) return false;
+    if (textEditHasFocus()) return false;
+    applyViewPreset(idx);
+    return true;
 }
 glm::vec2                       g_prevPointer{};
 bool                            g_prevPointerValid = false;
@@ -1430,6 +1696,7 @@ void updateDrag(::ScreenView& view) {
             if (yaw < 0.0f) yaw += 360.0f;
             g_yaw.store(yaw);
             g_pitch.store(std::clamp(g_pitch.load() + dy * 0.3f, -90.0f, 90.0f));
+            markFreeView();
         }
     }
     g_prevPointer      = pointer;
@@ -1557,12 +1824,21 @@ float fitScale(glm::vec3 const& size, float width, float height) {
 // Mesh building from the preview region
 // ---------------------------------------------------------------------------
 
-// Preview-owned face shading: fixed brightness per face orientation, NO world
-// sun and no coupling with the preview camera matrix.  The quad's own
-// tessellated normal decides the face (the block tessellator winds quads with
-// their outward normal).  Current factors (lifted floor so dark faces do not
-// read too dark): top 1.0, bottom 0.74, E/W 0.82, N/S 0.92, others 1.0
-// (originally the vanilla values 1.0 / 0.5 / 0.6 / 0.8).
+// Preview-owned face shading.  MEASURED (2027-01-02, F9 shots with the two
+// piston-arm test structures): the cached chunk geometry ALREADY carries
+// vanilla's classic baked face shade in its vertex colours -- ON-mode blocks
+// measure exactly top 1.0 / north-south 0.800 / east-west 0.600 on every test
+// block (concrete and both piston bases), in BOTH directionLight modes.  Any
+// CPU table on top of that double-shades: with the old noon table in the OFF
+// mode, side faces rendered at 0.8 * 0.825 = 0.66 (37% darker than ON).
+// So this function is a hard 1.0 in both modes; the baked classic table is
+// the shading.  (History: vanilla 1.0/.5/.6/.8 -> lifted floor 1.0/.68/.76/.88
+// -> 1.0/.74/.82/.92 -> noon table 1.0/.45/.625/.825 with ON handoff to the
+// shader -> flat 1.0 after the double-shade measurement.)
+float faceBrightnessFactor(glm::vec3 const&) {
+    return 1.0f;
+}
+
 void shadeQuad(std::vector<glm::vec3> const& positions, std::vector<unsigned>& colors, size_t q) {
     glm::vec3 const p0 = positions[q], p1 = positions[q + 1], p2 = positions[q + 2], p3 = positions[q + 3];
     glm::vec3       n  = glm::cross(p1 - p0, p2 - p0);
@@ -1571,10 +1847,7 @@ void shadeQuad(std::vector<glm::vec3> const& positions, std::vector<unsigned>& c
     float factor = 1.0f;
     if (len > 1e-6f) {
         n /= len;
-        // Fixed face brightness: top 1.0, bottom 0.74, east/west 0.82,
-        // north/south 0.92, everything else 1.0.  (History: vanilla 1.0/.5/.6/.8
-        // -> lifted floor 1.0/.68/.76/.88 -> current 1.0/.74/.82/.92.)
-        factor = n.y > 0.5f ? 1.0f : n.y < -0.5f ? 0.74f : std::abs(n.x) > 0.9f ? 0.82f : std::abs(n.z) > 0.9f ? 0.92f : 1.0f;
+        factor = faceBrightnessFactor(n);
     }
     for (size_t k = 0; k < 4; ++k) {
         auto& c       = colors[q + k];
@@ -1707,6 +1980,55 @@ inline bool isDoorBlockName(::std::string const& name) {
 inline bool isPistonArmCollisionName(::std::string const& name) {
     return name == "minecraft:piston_arm_collision" || name == "minecraft:pistonarmcollision"
         || name == "minecraft:sticky_piston_arm_collision" || name == "minecraft:sticky_pistonarmcollision";
+}
+
+// Blocks that never RECEIVE preview AO (their faces keep the plain
+// face-brightness gradient).  Vanilla gates AO receiving by MODEL, not by
+// cube-ness (Java: the model JSON "ambientocclusion" field, default true):
+//  - torch family and cross-model plants hard-code false
+//    (template_torch / cross.json; Java 14w28a "torches no longer receive
+//    ambient occlusion");
+//  - the flat redstone components (repeater / comparator, every power
+//    state) show no AO in the 1.26.60 world reference -- consistent with
+//    Bedrock's opaque-unit-cube AO rule for data-driven blocks (1.16.100+,
+//    MCPE-190531 lineage).
+// Everything else keeps receiving AO: stairs, slabs, redstone dust, rails,
+// pressure plates, ... (Java default-true models; Bedrock restored smooth
+// lighting on partial blocks in 1.21.120).  Casting is unaffected: the
+// occluder query is full opaque cubes only, which none of these are.
+inline bool aoNoReceiveName(::std::string const& typeName) {
+    // strip the namespace prefix if present
+    ::std::string const name =
+        typeName.rfind("minecraft:", 0) == 0 ? typeName.substr(10) : typeName;
+    auto has    = [&name](char const* sub) { return name.find(sub) != ::std::string::npos; };
+    auto endsOf = [&name](char const* suf) {
+        size_t const n = ::std::char_traits<char>::length(suf);
+        return name.size() >= n && name.compare(name.size() - n, n, suf) == 0;
+    };
+    // flat redstone components: repeater / comparator in every power state
+    if (has("repeater") || has("comparator")) return true;
+    // torchflower is a cross-model flower (no AO), but torchflower_crop is
+    // a crop model (default AO) -- check before the torch family rule.
+    if (has("torchflower")) return name == "torchflower";
+    // torch family: torch, redstone_torch, unlit_redstone_torch,
+    // soul_torch, underwater_torch, colored_torch_*
+    if (has("torch")) return true;
+    // cross-model plants (vanilla cross.json: ambientocclusion false);
+    // exact-or-suffix compare so e.g. large_fern also matches "fern"
+    static constexpr char const* kCross[] = {
+        "dandelion", "poppy",       "blue_orchid",    "allium",        "azure_bluet",
+        "red_tulip", "orange_tulip", "white_tulip",   "pink_tulip",    "oxeye_daisy",
+        "cornflower", "lily_of_the_valley", "wither_rose", "short_grass", "grass",
+        "tallgrass", "tall_grass",  "fern",           "large_fern",    "deadbush",
+        "red_mushroom", "brown_mushroom", "sugar_cane", "reeds",         "sweet_berry_bush",
+        "crimson_roots", "warped_roots", "nether_sprouts", "mangrove_propagule",
+        "open_eyeblossom", "closed_eyeblossom", "seagrass",
+    };
+    for (char const* k : kCross) {
+        if (endsOf(k)) return true;
+    }
+    if (endsOf("_sapling")) return true; // all saplings incl. bamboo_sapling
+    return false;
 }
 
 inline bool inCellBox(::BlockPos const& p, ::BlockPos const& lo, ::BlockPos const& hi) {
@@ -1867,8 +2189,8 @@ void observePistonsBeforeBuild(::BlockSource& region) {
                             && std::fabs(*cfg.pistonDuration - ::structfix::max_preview::pistonAnimDuration()) > 1e-4f) {
                             ::structfix::max_preview::setPistonAnimDuration(*cfg.pistonDuration);
                         }
-                        if (cfg.directionLight && *cfg.directionLight != ::structfix::max_preview::directionLight()) {
-                            ::structfix::max_preview::setDirectionLight(*cfg.directionLight);
+                        if (cfg.smoothLight && *cfg.smoothLight != ::structfix::max_preview::smoothLight()) {
+                            ::structfix::max_preview::setSmoothLight(*cfg.smoothLight);
                         }
                     }
                 }
@@ -3865,11 +4187,91 @@ bool buildInto(
                             }
                         };
 
+                        // Per-vertex ambient occlusion (vanilla "smooth
+                        // lighting"), applied BEFORE face culling and partial
+                        // splitting so split children inherit the AO gradient
+                        // through the existing bilinear colour interpolation.
+                        // Vanilla rules (Java AoCalculator semantics):
+                        //  - curve 1.0/0.8/0.6/0.5 over side+side+corner
+                        //    queries in the layer the face points into; two
+                        //    occluded sides -> darkest regardless of corner;
+                        //  - only opaque FULL cubes cast occlusion: slabs,
+                        //    stairs, fences etc. RECEIVE AO but never darken
+                        //    their neighbours (fastFull is exactly the
+                        //    mIsOpaqueFullBlock fast path of the cover cache);
+                        //  - see-through blocks (glass, leaves) never occlude.
+                        // Faces take two paths: quads lying on a cell boundary
+                        // plane (side >= 0) sample the straight neighbour
+                        // layer; mid-cell planes (slab tops, stair backs, ...)
+                        // sample the layer along their dominant normal axis --
+                        // where vanilla takes the face's neighbour light from.
+                        // Cells outside the AABB are empty.  Occluder queries
+                        // reuse the cover cache: a full-cube neighbour costs
+                        // one hash lookup (mIsOpaqueFullBlock early-outs the
+                        // tessellation), so the extra diagonal queries stay
+                        // cheap.
+                        auto aoOcc = [&](int x, int y, int z) -> bool {
+                            if (x < minX || x > maxX || y < minY || y > maxY || z < minZ || z > maxZ) return false;
+                            ::BlockPos const bp{x, y, z};
+                            ::Block const&   b = region->getBlock(bp);
+                            if (b.isAir()) return false;
+                            if (!mbHiddenCells.empty()
+                                && mbHiddenCells.count(::structfix::preview::packPosKeyXor(bp.x, bp.y, bp.z))) {
+                                return false;
+                            }
+                            if (liquidKindOf(b) != LiqKind::None) return false;
+                            BlockCover const& cov = coverFor(bp);
+                            return cov.fastFull;
+                        };
+                        constexpr float kAoCurve[4]{1.0f, 0.8f, 0.6f, 0.5f};
+                        // Core bake: `base` = the cell layer the face points
+                        // into (its ua/va components equal the face cell's, so
+                        // in-plane vertex coordinates are shared); (ua, va) =
+                        // the two in-plane axes; vertex corner direction from
+                        // its in-cell (u, v), u > 0.5 -> +1.
+                        auto aoBake = [&](std::vector<glm::vec3> const& ps, std::vector<unsigned>& cs, size_t q, glm::vec3 const& n, int const* base, int ua, int va) {
+                            float const factor = faceBrightnessFactor(n);
+                            for (size_t k = 0; k < 4; ++k) {
+                                glm::vec3 const& p = ps[q + k];
+                                float const      u = (ua == 0 ? p.x : ua == 1 ? p.y : p.z) - static_cast<float>(base[ua]);
+                                float const      v = (va == 0 ? p.x : va == 1 ? p.y : p.z) - static_cast<float>(base[va]);
+                                int const        du = u > 0.5f ? 1 : -1;
+                                int const        dv = v > 0.5f ? 1 : -1;
+                                int        e1[3]{base[0], base[1], base[2]};
+                                e1[ua] += du;
+                                int        e2[3]{base[0], base[1], base[2]};
+                                e2[va] += dv;
+                                int        ec[3]{base[0], base[1], base[2]};
+                                ec[ua] += du;
+                                ec[va] += dv;
+                                bool const s1  = aoOcc(e1[0], e1[1], e1[2]);
+                                bool const s2  = aoOcc(e2[0], e2[1], e2[2]);
+                                int const  lvl = (s1 && s2) ? 3 : (s1 ? 1 : 0) + (s2 ? 1 : 0) + (aoOcc(ec[0], ec[1], ec[2]) ? 1 : 0);
+                                float const f  = factor * kAoCurve[lvl];
+                                auto&       c  = cs[q + k];
+                                auto        channel = [&](int shift) {
+                                    return static_cast<unsigned>(std::lround(((c >> shift) & 255u) * f)) << shift;
+                                };
+                                c = channel(0) | channel(8) | channel(16) | (c & 0xff000000u);
+                            }
+                        };
+                        auto quadNormal = [&](std::vector<glm::vec3> const& ps, size_t q) {
+                            glm::vec3 n = glm::cross(ps[q + 1] - ps[q], ps[q + 2] - ps[q]);
+                            if (glm::dot(n, n) < 1e-10f) n = glm::cross(ps[q + 2] - ps[q], ps[q + 3] - ps[q]);
+                            float const len = glm::length(n);
+                            return len > 1e-6f ? n / len : glm::vec3{0.0f};
+                        };
+
+                        // Model-gated AO receiving: torches, cross plants and
+                        // the flat redstone components never take AO (see
+                        // aoNoReceiveName); everything else still does.
+                        bool const aoSkip =
+                            aoNoReceiveName(region->getBlock(pos).getTypeName());
                         for (size_t q = from; q + 4 <= to; q += 4) {
                             // Hand-built liquid faces are already shaded,
                             // culled and inset by 0.001; do not process them here.
                             if (liquidKind != LiqKind::None) continue;
-                            shadeQuad(poss, cols, q);
+                            bool  shaded = false;
                             int   side = -1;
                             float qu0 = 0, qv0 = 0, qu1 = 0, qv1 = 0;
                             for (int s = 0; s < 6; ++s) {
@@ -3878,6 +4280,39 @@ bool buildInto(
                                     break;
                                 }
                             }
+                            if (::structfix::max_preview::smoothLight() && !aoSkip) {
+                                glm::vec3 const n = quadNormal(poss, q);
+                                if (side >= 0) {
+                                    // Boundary-plane face: sample the straight
+                                    // neighbour layer, in-plane axes from side.
+                                    int const   base[3]{
+                                        pos.x + kSideOffset[side][0], pos.y + kSideOffset[side][1], pos.z + kSideOffset[side][2]
+                                    };
+                                    int axis, ua, va;
+                                    sideAxes(side, axis, ua, va);
+                                    aoBake(poss, cols, q, n, base, ua, va);
+                                    shaded = true;
+                                } else if (std::abs(n.x) > 0.9f || std::abs(n.y) > 0.9f || std::abs(n.z) > 0.9f) {
+                                    // Mid-cell plane (slab tops, stair backs,
+                                    // ...): sample the layer along the dominant
+                                    // normal axis so partial blocks receive AO
+                                    // too, where vanilla takes the face's
+                                    // neighbour light from.
+                                    int const   ax = std::abs(n.x) > 0.9f ? 0 : std::abs(n.y) > 0.9f ? 1 : 2;
+                                    float const nv = ax == 0 ? n.x : ax == 1 ? n.y : n.z;
+                                    int         base[3]{pos.x, pos.y, pos.z};
+                                    base[ax] += nv > 0.0f ? 1 : -1;
+                                    int ua = -1, va = -1;
+                                    for (int a = 0; a < 3; ++a) {
+                                        if (a == ax) continue;
+                                        if (ua < 0) ua = a;
+                                        else va = a;
+                                    }
+                                    aoBake(poss, cols, q, n, base, ua, va);
+                                    shaded = true;
+                                }
+                            }
+                            if (!shaded) shadeQuad(poss, cols, q);
                             if (side < 0) continue;
                             int const nx = pos.x + kSideOffset[side][0];
                             int const ny = pos.y + kSideOffset[side][1];
@@ -4176,12 +4611,10 @@ bool buildInto(
             for (auto const& g : g_chunkCache.shell)
                 if (static_cast<int>(g.layer) == id) appendLayer(g);
             if (!have) continue;
-            // directional-light switch (same rule as before): OFF =
-            // constant up normal (0,1,0) with fixed face brightness; ON =
-            // real tessellator face normals for normal-based directional light.
-            if (!::structfix::max_preview::directionLight() && merged.normals.size() == merged.positions.size()) {
-                ::structfix::preview::flattenNormalsToUp(merged.normals);
-            }
+            // Normals stay the real tessellator face normals.  The old
+            // directionLight-off flatten-to-up branch is gone (2027-01-02:
+            // measured it had no visual effect -- the classic face table is
+            // baked in the cached vertex colours, not applied off normals).
             for (auto& p : merged.positions) p -= origin;
             out.layers.push_back(std::move(merged));
         }
@@ -7115,6 +7548,7 @@ void onMouse(::ll::event::input::MouseInputEvent& event, ::IClientInstance* clie
                     std::clamp(g_pitch.load(std::memory_order_relaxed) + dy * 0.3f, -90.0f, 90.0f),
                     std::memory_order_relaxed
                 );
+                markFreeView();
             }
         }
         g_f10Pointer      = ui;
@@ -7360,18 +7794,16 @@ void setBboxInF10(bool on) {
     g_bboxInF10.store(on, std::memory_order_relaxed);
 }
 
-// unified directional-light switch (declared in PistonArmPreview.h so
-// the moving-block draw reads the same state as the static mesh build).
-bool directionLight() {
-    return g_dirLight.load(std::memory_order_relaxed);
+// Per-vertex AO ("smooth lighting") backend, declared in PistonArmPreview.h.
+bool smoothLight() {
+    return g_smoothLight.load(std::memory_order_relaxed);
 }
-void setDirectionLight(bool on) {
-    bool const prev = g_dirLight.exchange(on, std::memory_order_relaxed);
+void setSmoothLight(bool on) {
+    bool const prev = g_smoothLight.exchange(on, std::memory_order_relaxed);
     if (prev != on) {
         g_dirLightEpoch.fetch_add(1, std::memory_order_relaxed);
-        // force the next frame to rebuild the static mesh with the new normals
         g_boxDirty.store(true, std::memory_order_relaxed);
-        logLine(fmt::format("directionLight: {}", on ? "on" : "off"));
+        logLine(fmt::format("smoothLight: {}", on ? "on" : "off"));
     }
 }
 bool bboxInF10() {
@@ -7458,6 +7890,7 @@ void initialize() {
                 g_slotDrawnForFrame.store(false);
                 g_editorScreenActive.store(true, std::memory_order_relaxed);
                 g_sawStructureEditor.store(true);
+                advanceViewAnimation(); // per-frame view transition interpolation
                 captureEditorInfoFromView(view);
                 g_lastEditorSeenMs.store(nowMs());
                 auto& uiCtx = event.uiRenderContext();
@@ -7634,8 +8067,16 @@ void initialize() {
         auto& bus2 = ::ll::event::EventBus::getInstance();
         bus2.emplaceListener<::ll::event::input::KeyInputEvent>([](auto& event) {
             try {
-                if (!g_open.load()) return;
                 if (!event.isDown()) return;
+                bool const fullscreen = g_open.load();
+                if (!fullscreen) {
+                    // Window mode: only the view preset / flip hotkeys respond,
+                    // and only while the structure editor screen (with the
+                    // self-drawn preview) is on screen.
+                    if (!g_editorScreenActive.load(std::memory_order_relaxed)) return;
+                    if (handleViewHotkey(event.keyCode())) event.cancel();
+                    return;
+                }
                 // While the resize cooldown is active (a window-drag stall):
                 // ignore F9 (no capture during resize) but let a real ESC
                 // close the overlay - otherwise a lingering cooldown after a
@@ -7661,6 +8102,10 @@ void initialize() {
                         g_f10PointerValid  = false;
                         ::structfix::max_preview::requestShot();
                     }
+                    return;
+                }
+                if (handleViewHotkey(event.keyCode())) {
+                    event.cancel();
                     return;
                 }
                 if (event.keyCode() != kEscapeKeyCode) return;

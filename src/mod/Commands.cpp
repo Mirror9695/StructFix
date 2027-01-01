@@ -139,7 +139,7 @@ void printStatus(::CommandOrigin const& origin, ::CommandOutput& output) {
     reply(origin, output, fmt::format(
                 "结构加载修复：{} | 残留水清理：{} | 结构生成拦截：{} | 侦测器静默窗口：{} gt | 比较器冻结窗口：{} gt\n"
                 "侦测器屏蔽：{} | 屏蔽默认范围：{} | 发送反馈：{}\n"
-                "自写预览：{} | F10 边界盒：{} | 退出重置视角：{} | 活塞动画时长：{} gt | 方向光：{}",
+                "自写预览：{} | F10 边界盒：{} | 退出重置视角：{} | 活塞动画时长：{} gt | 平滑光照：{}",
                 onOffZh(sm.filterEnabled()),
                 onOffZh(sm.waterlogEnabled()),
                 onOffZh(sm.constructsBlocked()),
@@ -152,12 +152,12 @@ void printStatus(::CommandOrigin const& origin, ::CommandOutput& output) {
                 onOffZh(::structfix::max_preview::bboxInF10()),
                 onOffZh(::structfix::max_preview::resetViewOnExit()),
                 ::structfix::max_preview::pistonAnimDuration(),
-                onOffZh(::structfix::max_preview::directionLight())
+                onOffZh(::structfix::max_preview::smoothLight())
             ),
             fmt::format(
                 "Structure fixes: {} | Water cleanup: {} | Spawn blocking: {} | Observer ticks: {} gt | Comparator ticks: {} gt\n"
                 "Observer mute: {} | Mute scope: {} | Send feedback: {}\n"
-                "Self-drawn preview: {} | F10 bbox: {} | Reset view on exit: {} | Piston duration: {} gt | Directional light: {}",
+                "Self-drawn preview: {} | F10 bbox: {} | Reset view on exit: {} | Piston duration: {} gt | Smooth lighting: {}",
                 onOffEn(sm.filterEnabled()),
                 onOffEn(sm.waterlogEnabled()),
                 onOffEn(sm.constructsBlocked()),
@@ -170,7 +170,7 @@ void printStatus(::CommandOrigin const& origin, ::CommandOutput& output) {
                 onOffEn(::structfix::max_preview::bboxInF10()),
                 onOffEn(::structfix::max_preview::resetViewOnExit()),
                 ::structfix::max_preview::pistonAnimDuration(),
-                onOffEn(::structfix::max_preview::directionLight())
+                onOffEn(::structfix::max_preview::smoothLight())
             ));
 }
 
@@ -240,36 +240,42 @@ void registerCommand() {
     cmd.overload().text("rule").text("preview").text("bboxf10").text("true").execute(
         [](::CommandOrigin const& origin, ::CommandOutput& output) {
             ::structfix::max_preview::setBboxInF10(true);
+            ::structfix::SilenceManager::getInstance().saveConfig();
             reply(origin, output, "F10 边界盒：开", "F10 bbox: true");
         }
     );
     cmd.overload().text("rule").text("preview").text("bboxf10").text("false").execute(
         [](::CommandOrigin const& origin, ::CommandOutput& output) {
             ::structfix::max_preview::setBboxInF10(false);
+            ::structfix::SilenceManager::getInstance().saveConfig();
             reply(origin, output, "F10 边界盒：关", "F10 bbox: false");
         }
     );
     cmd.overload().text("rule").text("preview").text("true").execute(
         [](::CommandOrigin const& origin, ::CommandOutput& output) {
             ::structfix::max_preview::setPreviewEnabled(true);
+            ::structfix::SilenceManager::getInstance().saveConfig();
             reply(origin, output, "自写预览：开", "Self-drawn preview: true");
         }
     );
     cmd.overload().text("rule").text("preview").text("false").execute(
         [](::CommandOrigin const& origin, ::CommandOutput& output) {
             ::structfix::max_preview::setPreviewEnabled(false);
+            ::structfix::SilenceManager::getInstance().saveConfig();
             reply(origin, output, "自写预览：关", "Self-drawn preview: false");
         }
     );
     cmd.overload().text("rule").text("preview").text("resetview").text("true").execute(
         [](::CommandOrigin const& origin, ::CommandOutput& output) {
             ::structfix::max_preview::setResetViewOnExit(true);
+            ::structfix::SilenceManager::getInstance().saveConfig();
             reply(origin, output, "退出重置视角：开", "Reset view on exit: true");
         }
     );
     cmd.overload().text("rule").text("preview").text("resetview").text("false").execute(
         [](::CommandOrigin const& origin, ::CommandOutput& output) {
             ::structfix::max_preview::setResetViewOnExit(false);
+            ::structfix::SilenceManager::getInstance().saveConfig();
             reply(origin, output, "退出重置视角：关", "Reset view on exit: false");
         }
     );
@@ -284,19 +290,19 @@ void registerCommand() {
                   fmt::format("活塞动画时长：{} gt", ::structfix::max_preview::pistonAnimDuration()),
                   fmt::format("Piston duration: {} gt", ::structfix::max_preview::pistonAnimDuration()));
         });
-    // Unified directional-light switch (static blocks + moving blocks).
-    cmd.overload().text("rule").text("preview").text("directionlight").text("true").execute(
+    // Per-vertex ambient occlusion ("smooth lighting") for the static mesh.
+    cmd.overload().text("rule").text("preview").text("smoothlight").text("true").execute(
         [](::CommandOrigin const& origin, ::CommandOutput& output) {
-            ::structfix::max_preview::setDirectionLight(true);
+            ::structfix::max_preview::setSmoothLight(true);
             ::structfix::SilenceManager::getInstance().saveConfig();
-            reply(origin, output, "方向光：开", "Directional light: true");
+            reply(origin, output, "平滑光照：开", "Smooth lighting: true");
         }
     );
-    cmd.overload().text("rule").text("preview").text("directionlight").text("false").execute(
+    cmd.overload().text("rule").text("preview").text("smoothlight").text("false").execute(
         [](::CommandOrigin const& origin, ::CommandOutput& output) {
-            ::structfix::max_preview::setDirectionLight(false);
+            ::structfix::max_preview::setSmoothLight(false);
             ::structfix::SilenceManager::getInstance().saveConfig();
-            reply(origin, output, "方向光：关", "Directional light: false");
+            reply(origin, output, "平滑光照：关", "Smooth lighting: false");
         }
     );
 }

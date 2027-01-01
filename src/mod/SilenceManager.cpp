@@ -1,5 +1,6 @@
 #include "mod/SilenceManager.h"
 #include "mod/Localization.h"
+#include "mod/MaxPreview.h"
 #include "mod/PistonArmPreview.h"
 
 #include <algorithm>
@@ -355,13 +356,20 @@ void SilenceManager::loadConfig(std::string const& path) {
         if (dur > 4.0f) dur = 4.0f; // v0.5.3-v19.8.1: range 0..4 ticks
         ::structfix::max_preview::setPistonAnimDuration(dur);
     }
-    // unified directional-light switch (static blocks + moving blocks).
-    // "directionLight": true = real face normals on both (directional light on);
-    // false = flat face brightness table only (the old look).  Default false.
+    // Per-vertex ambient occlusion ("smooth lighting").  Default false:
+    // uniform face brightness, the historical look.
+    // (The retired "directionLight" key is ignored if still present in an old
+    // config.json -- the switch itself was removed on 2027-01-02 after
+    // measurement showed both modes rendered identically.)
     {
-        bool const on = readJsonBool(content, "directionLight", false);
-        ::structfix::max_preview::setDirectionLight(on);
+        bool const on = readJsonBool(content, "smoothLight", false);
+        ::structfix::max_preview::setSmoothLight(on);
     }
+    // Preview rule toggles persist too, so "/structfix rule preview ..." choices
+    // survive a game restart. Defaults mirror the globals in MaxPreview.cpp.
+    ::structfix::max_preview::setPreviewEnabled(readJsonBool(content, "previewEnabled", true));
+    ::structfix::max_preview::setBboxInF10(readJsonBool(content, "bboxInF10", false));
+    ::structfix::max_preview::setResetViewOnExit(readJsonBool(content, "resetViewOnExit", true));
     saveConfig();
 }
 
@@ -379,7 +387,7 @@ void SilenceManager::saveConfig() const {
         return;
     }
     out << "{\n"
-        << "  \"configVersion\": 10,\n"
+        << "  \"configVersion\": 13,\n"
         << "  \"enabled\": " << (filterEnabled() ? "true" : "false") << ",\n"
         << "  \"freezeTicks\": " << freezeTicks() << ",\n"
         << "  \"observerTicks\": " << observerTicks() << ",\n"
@@ -389,7 +397,10 @@ void SilenceManager::saveConfig() const {
         << "  \"obmuteRule\": \"" << (observerMuteRule() == ObserverMuteRule::World ? "world" : "chunk") << "\",\n"
         << "  \"feedback\": " << (feedbackEnabled() ? "true" : "false") << ",\n"
         << "  \"pistonDuration\": " << ::structfix::max_preview::pistonAnimDuration() << ",\n"
-        << "  \"directionLight\": " << (::structfix::max_preview::directionLight() ? "true" : "false") << "\n"
+        << "  \"smoothLight\": " << (::structfix::max_preview::smoothLight() ? "true" : "false") << ",\n"
+        << "  \"previewEnabled\": " << (::structfix::max_preview::previewEnabled() ? "true" : "false") << ",\n"
+        << "  \"bboxInF10\": " << (::structfix::max_preview::bboxInF10() ? "true" : "false") << ",\n"
+        << "  \"resetViewOnExit\": " << (::structfix::max_preview::resetViewOnExit() ? "true" : "false") << "\n"
         << "}\n";
 }
 

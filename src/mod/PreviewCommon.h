@@ -39,16 +39,6 @@ inline std::uint64_t packPosKeyXor(int x, int y, int z) {
         ^ static_cast<std::uint64_t>(static_cast<std::uint32_t>(z));
 }
 
-// Directional light OFF: flatten a normal stream (or a [from, to) slice of it)
-// to the constant up vector the block material expects.
-template <class NormalVec>
-inline void flattenNormalsToUp(
-    NormalVec& normals, std::size_t from = 0, std::size_t to = static_cast<std::size_t>(-1)
-) {
-    std::size_t const end = std::min(normals.size(), to);
-    for (std::size_t i = from; i < end; ++i) normals[i] = glm::vec4{0, 1, 0, 0};
-}
-
 // Rate-limited one-shot diagnostic logging (no-op once the cap is reached).
 inline bool diagLogCapped(std::atomic<int>& counter, int limit) {
     return counter.fetch_add(1, std::memory_order_relaxed) < limit;
@@ -62,11 +52,12 @@ inline bool diagLogOnce(bool& done) {
 
 struct PreviewConfig {
     std::optional<float> pistonDuration;
-    std::optional<bool>  directionLight;
+    std::optional<bool>  smoothLight;
 };
 
-// One JSON parse of config.json for the two hot-reloaded preview keys.
+// One JSON parse of config.json for the hot-reloaded preview keys.
 // Missing or invalid values stay unset so callers keep their current state.
+// (The retired "directionLight" key is simply ignored if still present.)
 inline PreviewConfig readPreviewConfig(std::string const& content) {
     PreviewConfig out;
     auto const    j = nlohmann::json::parse(content, nullptr, false);
@@ -74,11 +65,11 @@ inline PreviewConfig readPreviewConfig(std::string const& content) {
     if (auto it = j.find("pistonDuration"); it != j.end() && it->is_number()) {
         out.pistonDuration = it->get<float>();
     }
-    if (auto it = j.find("directionLight"); it != j.end()) {
+    if (auto it = j.find("smoothLight"); it != j.end()) {
         if (it->is_boolean()) {
-            out.directionLight = it->get<bool>();
+            out.smoothLight = it->get<bool>();
         } else if (it->is_number_integer()) {
-            out.directionLight = (it->get<long long>() != 0);
+            out.smoothLight = (it->get<long long>() != 0);
         }
     }
     return out;

@@ -79,11 +79,10 @@ class BlockSource;
 //      written through cached raw pointers (ArmConstSlots) and the F10
 //      direction state is restored once after the whole batch
 //      (restoreF10TileLightAfterArm -> MaxPreview's writeF10TileLightWImpl).
-//   The arm's vertex normal stream follows the SAME `directionLight()` switch
-// as static blocks and moving-block proxies: OFF = constant (0,1,0)
-//   normals (fixed face-brightness table only, the historical look); ON = real
-//   WORLD face normals (rot3 applied, same normal that keys faceBrightness), so
-//   normal-based directional light hits arms, blocks and MB proxies alike.
+//   The arm's vertex normal stream keeps the real WORLD face normals (rot3
+//   applied, same normal that keys faceBrightness), as do static blocks and
+//   moving-block proxies.  (The old directionLight() off flatten-to-up branch
+//   is gone with the switch itself.)
 //
 // DRAW PATH (batched): the BE pass collects every arm of the
 // frame and calls drawPistonArmsBatch ONCE.  Arms are grouped by
@@ -314,17 +313,15 @@ void  setPistonAnimDuration(float ticks);
 float pistonAnimDuration();
 void  resetPistonVisuals();
 
-// unified directional-light switch for the preview.
-// OFF = static block mesh normals are the constant (0,1,0) and the moving-block
-// proxy supplies no real face normals (the old look: fixed per-face brightness
-// table only).  ON = both use REAL face normals (the tessellator's own), so a
-// normal-based directional light in the block material hits static blocks and
-// moving blocks identically.  config.json "directionLight"; switching it
-// rebuilds the static mesh and redraws moving blocks (no restart).
-// Backend (atomics + rebuild signals) lives in MaxPreview.cpp; this is the
-// single query both the static mesh build and the MB draw read.
-bool directionLight();
-void setDirectionLight(bool on);
+// Per-vertex ambient occlusion for the static preview mesh (vanilla "smooth
+// lighting" look).  OFF (default, config.json "smoothLight") = uniform face
+// brightness as before; ON = the vanilla AO curve (1.0/0.8/0.6/0.5) baked
+// into vertex colours at mesh-build time, reusing the face-culling cover
+// cache for occluder queries.  Toggling it bumps the same rebuild epoch as
+// the directional-light switch, so a switch rebuilds the static mesh and
+// redraws moving blocks without a restart.
+bool smoothLight();
+void setSmoothLight(bool on);
 
 // Moving-block cross-frame cache (anti-flicker).  The engine rebuilds the
 // moving_block BE mid-move and the BE list briefly drops it, so the block
