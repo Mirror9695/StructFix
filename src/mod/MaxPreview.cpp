@@ -140,10 +140,14 @@
 
 namespace structfix::max_preview {
 
-// shared edge-inset factor + atlas size, read by PistonArmPreview.cpp.
-// In-game sweep: span/256 clean, span/512 clean and more complete,
-// span/1024 shows constant-colour seams -> span/512 is the largest
-// inset that still hides the bilinear cross-tile bleed (the best value).
+// Shared UV inset divisor, read by PistonArmPreview.cpp.
+// AtlasBleedGuard pads the 16px alpha=0 holes with nearest visible edge colour
+// and rebuilds all mips, removing mip pollution.  Over half of adjacent tile
+// borders are still tightly packed (no hole to bleed into), so a span/512 inset
+// is required to hide the hairline seams at exact tile boundaries (verified by
+// visual sweep: span/1024 still showed seams, span/512 is clean).
+// The same divisor is applied proportionally to the standalone 128x32 piston
+// arm sheet so its edge completeness matches adjacent preview blocks.
 constexpr float kUvEdgeInsetDiv = 512.0f;
 float uvEdgeInsetDiv() { return kUvEdgeInsetDiv; }
 
@@ -4267,7 +4271,10 @@ void clampAtlasUVs(std::vector<glm::vec2>& uv, std::vector<glm::vec2> const& uv1
                         "su={:.6f} sv={:.6f} atlas={}x{} tuF={:.2f} tvF={:.2f} tu={} tv={} "
                         "inset={:.5f} texel (span/{:.0f})",
                         q / 4, uMin, uMax, vMin, vMax, su, sv, g_atlasTexW, g_atlasTexH, tuF, tvF, tu, tv,
-                        (su / kUvEdgeInsetDiv) * static_cast<float>(g_atlasTexW > 0 ? g_atlasTexW : 2048), kUvEdgeInsetDiv);
+                        kUvEdgeInsetDiv > 0.0f
+                            ? (su / kUvEdgeInsetDiv) * static_cast<float>(g_atlasTexW > 0 ? g_atlasTexW : 2048)
+                            : 0.0f,
+                        kUvEdgeInsetDiv);
                 }
             } catch (...) {}
         }
@@ -4283,14 +4290,12 @@ void clampAtlasUVs(std::vector<glm::vec2>& uv, std::vector<glm::vec2> const& uv1
             }
             continue;
         }
-        // uniform edge inset of 1/kUvEdgeInsetDiv (span/512) of the
-        // quad span on BOTH sides. The sweep found span/512 to
-        // be the sweet spot: span/512 is clean and more complete than
-        // span/256, while span/1024 shows seams. The same factor is used
-        // by the self-drawn moving blocks and piston arms.
-        // Only UVs move; quad positions are untouched.
-        float const eu = su * (1.0f / kUvEdgeInsetDiv);
-        float const ev = sv * (1.0f / kUvEdgeInsetDiv);
+        // AtlasBleedGuard pads the 16px holes and rebuilds mips; kUvEdgeInsetDiv
+        // now applies only a tiny sub-texel inset to reduce bilinear bleed across
+        // tightly packed tile borders (no hole exists there to bleed into).
+        // Quad positions are untouched.
+        float const eu = kUvEdgeInsetDiv > 0.0f ? su * (1.0f / kUvEdgeInsetDiv) : 0.0f;
+        float const ev = kUvEdgeInsetDiv > 0.0f ? sv * (1.0f / kUvEdgeInsetDiv) : 0.0f;
         for (size_t k = 0; k < 4; ++k) {
             uv[q + k].x = std::clamp(uv[q + k].x, uMin + eu, uMax - eu);
             uv[q + k].y = std::clamp(uv[q + k].y, vMin + ev, vMax - ev);

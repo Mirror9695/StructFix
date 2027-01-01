@@ -928,14 +928,14 @@ bool StructFixMod::load() {
     auto configPath = getSelf().getConfigDir() / "config.json";
     SilenceManager::getInstance().loadConfig(configPath.string());
     max_preview::initialize();
-    getSelf().getLogger().info("StructFix loading (v0.1.1: structure-block-look preview lighting, F9 transparent PNG screenshot, fluid face fixes, obmute, rule-based load configuration, structure-load repairs, self-drawn structure-window preview)");
+    getSelf().getLogger().info("StructFix loading (v0.1.2: structure-block-look preview lighting, F9 transparent PNG screenshot, fluid face fixes, obmute, rule-based load configuration, structure-load repairs, self-drawn structure-window preview)");
     return true;
 }
 
 bool StructFixMod::enable() {
     auto& logger = getSelf().getLogger();
     logger.info("=============================================");
-    logger.info(" StructFix v0.1.1 - structure-block-look preview lighting; F9 transparent PNG screenshot; fluid fixes; obmute; unified /structfix rule configuration; structure-load repairs; self-drawn structure-window preview");
+    logger.info(" StructFix v0.1.2 - structure-block-look preview lighting; F9 transparent PNG screenshot; fluid fixes; obmute; unified /structfix rule configuration; structure-load repairs; self-drawn structure-window preview");
     logger.info(" Commands: /structfix status | on | off | obmute on|off | rule load observer <gt> | rule load comparator <gt> | rule load waterclean <true|false> | rule load blockspawn <true|false> | rule obmute <world|chunk> | rule feedback <true|false> | rule preview <true|false> | rule preview bboxf10 <true|false> | rule preview resetview <true|false> | rule preview pistonduration <gt> | rule preview directionlight <true|false>");
     logger.info("=============================================");
     logger.info(fmt::format(

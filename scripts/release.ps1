@@ -150,9 +150,26 @@ if ($Check) {
     exit 0
 }
 
+# xmake invokes prelink.exe by bare name during linking; its package bin dir
+# is not added to PATH by the xmake installer. Discover it from the xmake
+# package cache so `release.ps1` works when run directly from PowerShell.
+function Ensure-PrelinkInPath() {
+    if (Get-Command prelink.exe -ErrorAction SilentlyContinue) { return }
+    $pkgRoot = Join-Path $env:LOCALAPPDATA '.xmake\packages\p\prelink'
+    if (-not (Test-Path -LiteralPath $pkgRoot)) { return }
+    $exe = Get-ChildItem -LiteralPath $pkgRoot -Filter 'prelink.exe' -File -Recurse -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($exe) {
+        $dir = Split-Path -Parent $exe.FullName
+        $env:PATH = "$dir;$env:PATH"
+        Write-Host "      Added prelink dir to PATH: $dir"
+    }
+}
+
 if (-not $NoBuild) {
     Write-Host '[1/4] Building with xmake -y ...'
     if (-not (Get-Command xmake -ErrorAction SilentlyContinue)) { throw 'xmake not found in PATH' }
+    Ensure-PrelinkInPath
     & xmake -y
     if ($LASTEXITCODE -ne 0) { throw "xmake failed with exit code $LASTEXITCODE" }
 }

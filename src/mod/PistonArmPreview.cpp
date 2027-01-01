@@ -1395,20 +1395,17 @@ void appendArmGeometry(::mce::MeshData& data, int facing, float ext, glm::vec3 c
     // the corrected bindings.)
     // region A (16 px strips) -> 16x4x16 plate: red/blue 16x16 at x16..31 /
     // x32..47 y0..15; sides four 16x4 strips y16..19 in order +X,-X,+Z,-Z.
-    // every rect is inset on BOTH sides by span / (uvEdgeInsetDiv() *
-    // rectTexels) -- the same span/512 factor the static preview mesh uses,
-    // measured in this sheet's own texels.  (The sheet is a standalone 128x32
-    // texture, NOT the terrain atlas: 1/512 terrain-texel would be ~0 and
-    // would not stop the bilinear sampler from crossing the strip borders.)
+    // Every rect is inset on BOTH sides by span / uvEdgeInsetDiv() (span/512),
+    // the same proportional inset terrain-atlas quads use.  The previous
+    // 1/512-texel fixed inset left this sheet visually sharper than adjacent
+    // inset blocks, acting as a ruler that exposed their trimmed edges.
     auto pairUV = [&](int x0, int y0, int x1, int y1) -> std::pair<glm::vec2, glm::vec2> {
         glm::vec2 mn = norm(static_cast<float>(x0), static_cast<float>(y0));
         glm::vec2 mx = norm(static_cast<float>(x1), static_cast<float>(y1));
         float u0 = mn.x, v0 = mn.y, u1 = mx.x, v1 = mx.y;
-        float const texU = static_cast<float>(x1 - x0);
-        float const texV = static_cast<float>(y1 - y0);
-        float const div  = uvEdgeInsetDiv();
-        float const eu   = (u1 - u0) / (div * (texU > 0.0f ? texU : 1.0f));
-        float const ev   = (v1 - v0) / (div * (texV > 0.0f ? texV : 1.0f));
+        float const div = uvEdgeInsetDiv();
+        float const eu  = (u1 - u0) / div;
+        float const ev  = (v1 - v0) / div;
         mn = glm::vec2{u0 + eu, v0 + ev};
         mx = glm::vec2{u1 - eu, v1 - ev};
         return {mn, mx};
@@ -2005,8 +2002,8 @@ void drawMovingBlocksBatch(
                         && std::abs(tuF - static_cast<float>(tu)) <= 0.02f
                         && std::abs(tvF - static_cast<float>(tv)) <= 0.02f;
                     float const div  = uvEdgeInsetDiv();
-                    float const eu   = su / div;
-                    float const ev   = sv / div;
+                    float const eu   = div > 0.0f ? su / div : 0.0f;
+                    float const ev   = div > 0.0f ? sv / div : 0.0f;
                     // irregular: span * 1e-5 guard instead of the real inset
                     float const gu = wholeTexel ? eu : su * 1e-5f;
                     float const gv = wholeTexel ? ev : sv * 1e-5f;
@@ -2357,10 +2354,10 @@ std::size_t collectHiddenCellsFastAt(
     return added;
 }
 
-// uvEdgeInsetDiv / uvAtlasTexW / uvAtlasTexH are defined in
-// MaxPreview.cpp inside the same namespace; the self-drawn piston arms and
-// moving blocks read them to apply the same span/512 inset as the static
-// preview mesh.
+// uvEdgeInsetDiv / uvAtlasTexW / uvAtlasTexH are defined in MaxPreview.cpp
+// inside the same namespace.  Both terrain-atlas quads and the standalone
+// piston-arm sheet apply the same span/512 proportional inset; AtlasBleedGuard
+// separately pads the 16px terrain-atlas holes and rebuilds mips.
 
 
 void collectCarriedPistonArms(double now, std::vector<CarriedPistonArm>& out) {

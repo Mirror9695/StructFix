@@ -1400,6 +1400,9 @@ void SilenceManager::tick(::Level* level) {
         }
         if (filterEnabled()) {
             broadcastLocalized(level, "静默结束", "Silence ended");
+            if (torchHoldWindowActive() && torchHeldCount() > 0) {
+                broadcastLocalized(level, "烧火把保持中...", "Torch burnout hold in progress...");
+            }
         }
     }
 }

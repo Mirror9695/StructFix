@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2 (2027-01-01)
+
+- 修复结构预览方块边缘混入未初始化图集空洞颜色与 mip 串色：新增 StructFix 自有的地形图集空洞沿色填充与 4 级 mip 重建（`AtlasEdgePad` + `AtlasBleedGuard`，仅处理 `atlas.terrain`，tile 坐标与 UV 不变）；地形与活塞臂独立贴图统一按各自 rect span 应用 `span/512` 按比例内缩，消除紧贴 tile 边界的极细缝与活塞臂「标尺」效应（#3）
+- 静默结束播报时若烧火把保持仍在进行中，追加提示「烧火把保持中...」
+- `scripts/release.ps1` 构建前自动把本机 xmake 缓存中的 `prelink.exe` 目录加入 PATH，避免 `Cannot find prelink.exe`
+
 ## 0.1.1 (2027-01-01)
 
 - 修复 F9 透明 PNG 快照在窗口宽度非 64 像素倍数时整幅错位（#2）：回读行跨度改用 D3D12 对齐后的 `Footprint.RowPitch`，不再使用未对齐的 `RowSizeInBytes`
