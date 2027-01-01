@@ -1,0 +1,7 @@
+/build/
+/bin/
+/.xmake/
+/.xmake.bak-*/
+/build_last.log
+/*.log
+/.vscode/
