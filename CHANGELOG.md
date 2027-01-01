@@ -3,6 +3,9 @@
 ## 0.1.1 (2027-01-01)
 
 - 修复 F9 透明 PNG 快照在窗口宽度非 64 像素倍数时整幅错位（#2）：回读行跨度改用 D3D12 对齐后的 `Footprint.RowPitch`，不再使用未对齐的 `RowSizeInBytes`
+- 清理公开源码注释里遗留的内部旧版本号，注释只描述功能与原因
+- 补齐工程文件：`.clang-format` / `.clang-tidy` / `.clangd`、`.github/` Issue 与 PR 模板；新增 `scripts/release.ps1`（构建、版本一致性校验、可选部署与打包）
+- `.gitignore` 增加 `*.pdb`、`*.zip`；`VERSION` 末尾补换行；移除 `StructFixMod.h` 中未实现卸载钩子的模板 TODO
 
 ## 0.1.0 (2026-12-30)
 

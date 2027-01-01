@@ -140,9 +140,9 @@
 
 namespace structfix::max_preview {
 
-// 0.6.11: shared edge-inset factor + atlas size, read by PistonArmPreview.cpp.
-// In-game sweep: 0.6.8 span/256 clean, 0.6.9 span/512 clean and more complete,
-// 0.6.10 span/1024 shows constant-colour seams -> span/512 is the largest
+// shared edge-inset factor + atlas size, read by PistonArmPreview.cpp.
+// In-game sweep: span/256 clean, span/512 clean and more complete,
+// span/1024 shows constant-colour seams -> span/512 is the largest
 // inset that still hides the bilinear cross-tile bleed (the best value).
 constexpr float kUvEdgeInsetDiv = 512.0f;
 float uvEdgeInsetDiv() { return kUvEdgeInsetDiv; }
@@ -168,7 +168,7 @@ std::atomic<bool> g_bboxInF10{false};
 // default ON).  When OFF the window hands rendering back to the vanilla
 // StructureVolumeRenderer (origin) and F10 / mouse control are ignored.
 std::atomic<bool> g_previewEnabled{true};
-// 0.6.34: unified directional-light switch (static block mesh + moving-block
+// unified directional-light switch (static block mesh + moving-block
 // proxy).  g_dirLightEpoch is bumped on every change so the rebuild test and
 // the MB draw/hash key notice a switch without touching the mesh otherwise.
 std::atomic<bool>     g_dirLight{false};
@@ -186,7 +186,7 @@ void restoreF10TileLightAfterArm();
 std::atomic<bool> g_boxDirty{false};
 std::atomic<int>  g_boxDirtyX{0}, g_boxDirtyY{0}, g_boxDirtyZ{0};
 std::atomic<int>  g_dirtyEventSeen{0}, g_dirtyEventInBox{0};
-// 0.6.46: process-wide latch proving the BlockChangedEvent listener is wired.
+// process-wide latch proving the BlockChangedEvent listener is wired.
 // Unlike g_dirtyEventSeen this is never cleared by bench windows, so a single
 // block change anywhere in the world permanently retires the v7 1s refresh.
 std::atomic<bool> g_dirtyListenerHeard{false};
@@ -877,6 +877,11 @@ void clearF10TileLightCache() {
     g_f10TileLightIntDesc = nullptr;
 }
 
+// LeviLamina's LL_STATIC_HOOK declares an inline static _AutoHookCount member that is only
+// touched by HookRegistrar; clang flags it as unused for manually registered hooks.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-variable"
+
 // Zero-syscall detours: only installed while F10 is open, only touch the cached
 // slot, and restore it after each original setup function resets it to +1.
 std::atomic<bool> g_actorLightHookInstalled{false};
@@ -974,6 +979,8 @@ LL_STATIC_HOOK(
         writeF10TileLightWImpl();
     }
 }
+
+#pragma clang diagnostic pop
 
 void setActorLightFlipHook(bool enable) {
     bool expected = !enable;
@@ -1113,17 +1120,17 @@ constexpr char const* kFluidTileKey[5] = {
 std::array<glm::vec4, 5> g_fluidTileUV{};
 bool                     g_fluidTileUVLoaded = false;
 
-// 0.6.11: shared edge-inset factor for EVERY quad that samples a tiled atlas
+// shared edge-inset factor for EVERY quad that samples a tiled atlas
 // (static preview mesh, self-drawn moving blocks, self-drawn piston arms).
-// In-game sweep: 0.6.8 span/256 clean, 0.6.9 span/512 clean and more complete,
-// 0.6.10 span/1024 shows constant-colour seams -> span/512 is the largest
+// In-game sweep: span/256 clean, span/512 clean and more complete,
+// span/1024 shows constant-colour seams -> span/512 is the largest
 // inset that still hides the bilinear cross-tile bleed, i.e. the best value.
 // Atlas pixel dimensions; other translation units read these through
 // uvAtlasTexW() / uvAtlasTexH() (defined at the end of this namespace).
 int g_atlasTexW = 0;
 int g_atlasTexH = 0;
 
-// v0.6.5 DIAGNOSTIC: enumerate the common material group looking for a NEAREST
+// DIAGNOSTIC: enumerate the common material group looking for a NEAREST
 // sampled material, and dump the block material's sampler state bytes so we can
 // see the filter enums.  Runs once.
 void diagMaterialSamplers() {
@@ -1492,7 +1499,7 @@ struct Built {
     // signature of the visually-animating piston set the last
     // build used to hide the moving-block covered cells.
     std::uint64_t          hiddenSig = 0;
-    // 0.6.34: directional-light epoch the layers' normals were built with
+    // directional-light epoch the layers' normals were built with
     // (0 = static (0,1,0) normals, >0 = real face normals).  A mismatch with
     // the current epoch forces a rebuild.
     unsigned               dirLightEpoch = 0;
@@ -1774,10 +1781,9 @@ static bool previewCellPredicateInstalled_ = [] {
     return true;
 }();
 
-// 0.6.13: world lookup for the carried-piston facing inference (see
-// resolveCarriedPistonFacing).  The context is the BlockSource set right
-// before each collectCarriedPistonArms call (per frame, BE pass).
-static ::BlockSource* g_carriedLookupRegion = nullptr;
+// World lookup for the carried-piston facing inference (see
+// resolveCarriedPistonFacing).  The context is the BlockSource passed for
+// each collectCarriedPistonArms call (per frame, BE pass).
 static std::string carriedFacingNameAt(void* ctx, int x, int y, int z) {
     auto* region = static_cast<::BlockSource*>(ctx);
     if (!region) return {};
@@ -1787,7 +1793,7 @@ static std::string carriedFacingNameAt(void* ctx, int x, int y, int z) {
         return {};
     }
 }
-// 0.6.14: facing_direction of the piston base block at (x,y,z), or -1 when
+// facing_direction of the piston base block at (x,y,z), or -1 when
 // the block there is not a piston base (the base's own state is the facing
 // authority for a carried arm).
 static int carriedFacingAt(void* ctx, int x, int y, int z) {
@@ -1802,7 +1808,7 @@ static int carriedFacingAt(void* ctx, int x, int y, int z) {
     return -1;
 }
 
-// 0.6.43 (A): external pistons reverse-looked-up from moving_block BEs each
+// external pistons reverse-looked-up from moving_block BEs each
 // frame (see observeExternalPistonsBeforeBuild).
 std::vector<::BlockPos> g_externalPistonPositions;
 
@@ -1836,7 +1842,7 @@ void refreshHiddenCache(::BlockSource& region, double frameNow) {
 }
 
 void observePistonsBeforeBuild(::BlockSource& region) {
-    // 0.6.32: hot-reload "pistonDuration" from config.json.  It used to be read
+    // hot-reload "pistonDuration" from config.json. It used to be read
     // only once at mod load, so editing the config while the game is running
     // had no effect (the timeline kept the old duration).  Check the file
     // (cheap stat) at most once per second and apply on change.
@@ -1865,7 +1871,7 @@ void observePistonsBeforeBuild(::BlockSource& region) {
             } catch (...) {}
         }
     }
-    // 0.6.15 (C1): install the world lookup BEFORE the observation, because
+    // install the world lookup BEFORE the observation, because
     // buildCellStatesLocked (the per-frame hidden set built right after this
     // sweep) now reads the piston base's own state through it.  It used to be
     // set only in the BE pass -- too late for the hidden-set refresh.
@@ -2023,7 +2029,7 @@ void observePistonsBeforeBuild(::BlockSource& region) {
                             std::string const name = cb.getTypeName();
                             if (cb.isAir()) break;
                             if (name.find("piston_arm") != std::string::npos) break;
-                            // 0.6.14: a PISTON BASE on the pushed row is a
+                            // a PISTON BASE on the pushed row is a
                             // carried piston: an extended piston is immovable,
                             // so a base here is always retracted and moves as
                             // itself.  Record it as a chain cell (payload = the
@@ -2103,7 +2109,7 @@ void observePistonsBeforeBuild(::BlockSource& region) {
     }
 }
 
-// 0.6.43 (A): a piston whose base sits outside the preview observation shell
+// a piston whose base sits outside the preview observation shell
 // has no PistonArm BE in the AABB+-1 component list, so the in-box observation
 // loop never saw its flip.  Its moving_block BEs, however, ARE in that list
 // and carry `mPistonBlockPos`.  Reverse-look up the external PistonBlockActor
@@ -2243,7 +2249,7 @@ void observeExternalPistonsBeforeBuild(::BlockSource& region, double frameNow) {
 }
 
 // ---------------------------------------------------------------------------
-// 0.6.47: 8x8x8 chunk quad cache for dirty incremental rebuilds.
+// 8x8x8 chunk quad cache for dirty incremental rebuilds.
 // Each chunk stores its per-layer quad streams in WORLD coordinates (un-centered,
 // un-flattened), so a dirty block only re-tessellates its own chunk plus chunks
 // touched by the 1-cell neighbourhood (face culling / liquid corner heights).
@@ -2325,7 +2331,7 @@ bool buildInto(
     }
 
     // One Tessellator per render layer. Layers without geometry never appear.
-    size_t chunkCells = cells; // updated per chunk by the 0.6.47 loop
+    size_t chunkCells = cells; // updated per chunk by the loop
     std::map<int, std::unique_ptr<::Tessellator>> batches;
     auto getBatch = [&](::BlockRenderLayer layer) -> ::Tessellator& {
         int const idx = static_cast<int>(layer);
@@ -2818,7 +2824,7 @@ bool buildInto(
     std::vector<std::uint64_t> mbPistonKeys;
     mbPistonKeys.reserve(std::min<size_t>(cells / 16 + 64, 8192));
 
-    // 0.6.47: decide full vs incremental BEFORE the piston-shell sweep, so an
+    // decide full vs incremental BEFORE the piston-shell sweep, so an
     // incremental build can reuse the cached piston-base list instead of
     // re-scanning the entire outer shell (~12k cells on the 36x15x17 structure).
     int const nx = (static_cast<int>(size.x) + kChunkSize - 1) / kChunkSize;
@@ -2889,7 +2895,7 @@ bool buildInto(
         }
     }
 
-    // 0.6.47: chunk plan.  A dirty edit affects its own cell and the 1-cell
+    // chunk plan. A dirty edit affects its own cell and the 1-cell
     // neighbourhood (6-face culling + 3x3 liquid corner heights), so only
     // chunks overlapped by [d-1, d+1] are re-tessellated; all other chunks
     // reuse their cached world-space quad streams.
@@ -2967,7 +2973,7 @@ bool buildInto(
                     ::BlockPos     pos{x, y, z};
                     ::Block const& block = region->getBlock(pos);
                     if (block.isAir()) continue;
-                    // 0.6.19: the REAL piston-arm collision block
+                    // the REAL piston-arm collision block
                     // (piston_arm_collision / sticky_piston_arm_collision) is
                     // NEVER drawn by the static mesh.  Its textured geometry
                     // would appear at its native (already final) cell 2 gt
@@ -2979,7 +2985,7 @@ bool buildInto(
                     // its only other uses (support test, outside-arm probe) are
                     // unrelated to rendering.
                     if (isPistonArmCollisionName(block.getTypeName())) {
-                        // 0.6.27: the static arm collision block is bound to its
+                        // the static arm collision block is bound to its
                         // piston base's hide.  It sits next to the piston base;
                         // when that base cell is in the hidden set (right now a
                         // moving proxy cell) the arm block belongs to the same
@@ -4056,7 +4062,7 @@ bool buildInto(
             ck.partialFaces = partialFaces - bPartial;
             ck.addedQuads   = addedQuads - bAdded;
             ck.valid        = true;
-        } // 0.6.47 chunk loop
+        } // chunk loop
         // ---- out-of-AABB halves / bases that belong to the structure -----------------
         batches.clear();
         chunkCells = static_cast<size_t>(maxX - minX + 3) * static_cast<size_t>(maxY - minY + 3)
@@ -4166,7 +4172,7 @@ bool buildInto(
             for (auto const& g : g_chunkCache.shell)
                 if (static_cast<int>(g.layer) == id) appendLayer(g);
             if (!have) continue;
-            // 0.6.34 directional-light switch (same rule as before): OFF =
+            // directional-light switch (same rule as before): OFF =
             // constant up normal (0,1,0) with fixed face brightness; ON =
             // real tessellator face normals for normal-based directional light.
             if (!::structfix::max_preview::directionLight() && merged.normals.size() == merged.positions.size()) {
@@ -4212,10 +4218,10 @@ bool buildInto(
     return out.valid;
 }
 
-// v0.6.4: texel-centre UV snap using the REAL atlas texel size.
+// texel-centre UV snap using the REAL atlas texel size.
 // The terrain atlas is NOT square (2048 x 1024): a 16x16 tile has UV span
 // 16/2048 in u and 16/1024 in v, so the texel count is su*atlasW / sv*atlasH.
-// (0.6.1 wrongly assumed atlas texel count = 1/span -> 128 x 64 grids and
+// (wrongly assumed atlas texel count = 1/span -> 128 x 64 grids and
 // shifted the texture by half a tile.)
 // Each quad's boundary vertices are snapped to the CENTRE of the texel
 // nearest to them inside the quad's own UV rectangle: bilinear sampling at a
@@ -4226,7 +4232,7 @@ bool buildInto(
 // 0.00023) and must NOT be touched.
 void clampAtlasUVs(std::vector<glm::vec2>& uv, std::vector<glm::vec2> const& uv1) {
     bool const hasMarker = uv1.size() == uv.size();
-    // v0.6.4 DIAGNOSTIC: print texel metrics for the first quads.
+    // DIAGNOSTIC: print texel metrics for the first quads.
     static unsigned long long diagLastMs = 0;
     static int                diagCount  = 0;
     unsigned long long const  diagNowMs  = static_cast<unsigned long long>(::GetTickCount64());
@@ -4277,10 +4283,10 @@ void clampAtlasUVs(std::vector<glm::vec2>& uv, std::vector<glm::vec2> const& uv1
             }
             continue;
         }
-        // 0.6.11: uniform edge inset of 1/kUvEdgeInsetDiv (span/512) of the
-        // quad span on BOTH sides.  The 0.6.8-0.6.10 sweep found span/512 to
-        // be the sweet spot: 0.6.9 (span/512) clean and more complete than
-        // 0.6.8 (span/256), 0.6.10 (span/1024) seams.  The same factor is used
+        // uniform edge inset of 1/kUvEdgeInsetDiv (span/512) of the
+        // quad span on BOTH sides. The sweep found span/512 to
+        // be the sweet spot: span/512 is clean and more complete than
+        // span/256, while span/1024 shows seams. The same factor is used
         // by the self-drawn moving blocks and piston arms.
         // Only UVs move; quad positions are untouched.
         float const eu = su * (1.0f / kUvEdgeInsetDiv);
@@ -4550,14 +4556,14 @@ void drawBlockEntities(
             wStack->_isDirty = true;
         };
         int drawn = 0, failed = 0, total = 0;
-        // 0.6.39: hit-rate counters for the no-timeline MB native-progress
+        // hit-rate counters for the no-timeline MB native-progress
         // fallback (out-of-structure pistons pushing through the preview box).
         static std::atomic<int>      fbSeen{0}, fbActor{0}, fbNoActor{0}, fbEndpoint{0}, fbOrdinary{0}, fbDrawn{0}, fbTimeline{0};
         static unsigned long long    fbLastLogMs = 0;
         // one clock sample for the BE pass (arms, MB ownership,
         // re-collect, cache re-injection) -- the same value buildInto used.
         double const frameNow = ::structfix::max_preview::pistonVisualClockCurrent();
-        // 0.6.30: clear the carried-piston-cell set for this frame.  It is
+        // clear the carried-piston-cell set for this frame. It is
         // filled after the armBatch draw (from the carried arm path) and read
         // by notePistonObservedAt -- a pushed piston's PistonArm BE on its
         // landing cell must NOT re-enter the visual timeline (that would make
@@ -4804,15 +4810,15 @@ void drawBlockEntities(
                                 bool const haveFacing = (pistonFacing >= 0 && pistonFacing < 6);
                                 float progress = 0.0f;
                                 // MB progress is READ-ONLY from OUR timeline; the MB
-                                // pass never creates/advances a timeline.  0.6.39 adds a
+                                // pass never creates/advances a timeline. It adds a
                                 // pure read-only native fallback when no timeline exists
                                 // (a piston outside the preview shell that pushes into it).
                                 ::structfix::max_preview::PistonVisualState vs{};
                                 bool haveTimeline =
                                     haveFacing
                                     && ::structfix::max_preview::pistonVisualStateReadOnlyAt(pistonPos, frameNow, vs);
-                                // 0.6.39/0.6.43: no-timeline reverse lookup on the
-                                // external piston's base.  0.6.43 (A) promotes the
+                                // no-timeline reverse lookup on the
+                                // external piston's base. It promotes the
                                 // moving state into the SAME visual timeline as
                                 // in-box pistons (smooth vs.ext + hidden set +
                                 // anti-flicker cache); the discrete native step
@@ -4903,7 +4909,7 @@ void drawBlockEntities(
                                 // block.  There is no picture lag: every capture of the
                                 // current leg is the one to draw.
                                 bool const owned = haveTimeline && vs.owner;
-                                if (haveTimeline) progress = vs.ext; // 0.6.39: keep native fallback progress
+                                if (haveTimeline) progress = vs.ext; // keep native fallback progress
                                 // when OUR timeline owns the cells, the
                                 // DIRECTION authority is our timeline (vs.visualState:
                                 // 1 expanding / 3 retracting), not the engine's
@@ -4993,7 +4999,7 @@ void drawBlockEntities(
                                     // sticky retract) -> the cache proxy draws the real
                                     // block; skip this BE (logged above).
                                 } else if (owned || nativeFallback) {
-                                    // 0.6.39: `nativeFallback` shares this geometry
+                                    // `nativeFallback` shares this geometry
                                     // path with `owned`, but never writes the MB cache
                                     // and never participates in the hidden set.
                                     // REPUSH -- the wrapped block is itself
@@ -5114,7 +5120,7 @@ void drawBlockEntities(
                                         }
                                         if (!dupMb) {
                                             // proxies only for cells whose trajectory
-                                            // actually crosses the preview area.  0.6.39:
+                                            // actually crosses the preview area.
                                             // for the native fallback also accept a target
                                             // cell inside the AABB (a BE cell just outside
                                             // sliding in), without painting the off-box row.
@@ -5192,9 +5198,9 @@ void drawBlockEntities(
                 if (!drewOwnPistonArm) {
                     // hard guard -- a MovingBlock component must never reach the
                     // vanilla MovingBlockActorRenderer through any other path.
-                    // 0.6.23/0.6.30: a PistonArm BE component must NEVER reach the
+                    // a PistonArm BE component must NEVER reach the
                     // vanilla renderer either (the arm is only ever self-drawn /
-                    // carried); the guard stayed in place through 0.6.30 cleanup --
+                    // carried); the guard stayed in place after the cleanup --
                     // it is a harmless safety net (it never fired in practice, but
                     // a leftover component should not be handed to the vanilla
                     // renderer).  No diagnostic log.
@@ -5223,7 +5229,7 @@ void drawBlockEntities(
         }
         if (beBench && !g_timingBeStages.empty()) g_timingBeStages.back()[kBeLoop] += (nowUs() - beLoopT0);
         unsigned long long const beRestT0 = beBench ? nowUs() : 0;
-        // 0.6.29 / 0.6.30: ROOT CAUSE of the "pushed piston's arm appears at the
+        // ROOT CAUSE of the "pushed piston's arm appears at the
         // TARGET cell early" bug.  The pushed piston base ends up on the landing
         // cell of another piston's current leg after 2 gt (engine moves the
         // block there and leaves a PistonArm BE on that cell, whose block name
@@ -5246,7 +5252,7 @@ void drawBlockEntities(
         // floating around", arm_collision hide-only candidates that were
         // filtered out by targetK, dispatcher.render PistonArm guards -- all
         // were treating symptoms.)
-        // 0.6.30: collect the frame's carried piston cells BEFORE the armBatch
+        // collect the frame's carried piston cells BEFORE the armBatch
         // filter (used here and by the carried-arm draw below).
         std::vector<::structfix::max_preview::CarriedPistonArm> carriedNow;
         try {
@@ -5300,7 +5306,7 @@ void drawBlockEntities(
             unsigned long long const beGapT0 = beBench ? nowUs() : 0;
             ::BlockPos const scanLo{minX, minY, minZ};
             ::BlockPos const scanHi{maxX, maxY, maxZ};
-            // 0.6.45: buildInto already refreshes g_knownPistonPositions for
+            // buildInto already refreshes g_knownPistonPositions for
             // exactly this core±1 shell (all isPistonBaseName cells) on the
             // build earlier in this same frame.  The old full 3D grid walk
             // called region.getBlock() + getTypeName() ~14k times PER FRAME
@@ -5378,7 +5384,7 @@ void drawBlockEntities(
                 movingBlockBatch[i].posZ -= built.center.z;
             }
         }
-        // 0.6.12: carried piston arms -- pistons whose base is itself the
+        // carried piston arms -- pistons whose base is itself the
         // payload of a moving block (pushed / pulled by another piston) must
         // have their self-drawn arm follow the moving block.  Collected after
         // the MB cache re-injection so the carrier's slide is final; drawn
@@ -5386,7 +5392,7 @@ void drawBlockEntities(
         // piston body like a normal piston.  Uses the SAME batch path as all
         // other arms (texture, lighting, grouping).
         {
-            // 0.6.29/30: `carriedNow` was collected once above (used to drop
+            // `carriedNow` was collected once above (used to drop
             // the pushed piston's armBatch entries at the landing cell); the
             // carried-arm draw reuses the same set so both agree.
             auto const& carried = carriedNow;
@@ -5397,7 +5403,7 @@ void drawBlockEntities(
                 ai.facing   = c.facing;
                 ai.sticky   = c.sticky;
                 ai.state    = 0;
-                ai.progress = 0.0f; // 0.6.13: a carried piston is always retracted
+                ai.progress = 0.0f; // a carried piston is always retracted
                 ai.posX     = static_cast<float>(c.pistonPos.x) + 0.5f - built.center.x + c.slideX;
                 ai.posY     = static_cast<float>(c.pistonPos.y) + 0.5f - built.center.y + c.slideY;
                 ai.posZ     = static_cast<float>(c.pistonPos.z) + 0.5f - built.center.z + c.slideZ;
@@ -5406,7 +5412,7 @@ void drawBlockEntities(
             }
             if (!carriedArms.empty()) {
                 try {
-                    // 0.6.30: a carried piston whose own PistonArm BE was
+                    // a carried piston whose own PistonArm BE was
                     // already observed by this frame's notePistonObservedAt
                     // (the engine may keep that BE on the landing cell) would
                     // advance its visual timeline to ext=0/1 and DRAW ITSELF
@@ -5453,7 +5459,7 @@ void drawBlockEntities(
             g_timingBeStages.back()[kBeGapScan] += beGapUs;
             g_timingBeStages.back()[kBeRest] += (restTotal > beGapUs ? restTotal - beGapUs : 0);
         }
-        // 0.6.39: once-per-second hit-rate summary for the no-timeline
+        // once-per-second hit-rate summary for the no-timeline
         // native-progress fallback (verbose window only, so it does not
         // become a new fixed log noise source).
         if (verboseLogging()) {
@@ -6160,7 +6166,7 @@ void drawOverlayImpl(
         observePistonsBeforeBuild(*buildRegion);
     } catch (...) {
     }
-    // 0.6.43 (A): reverse-look up external pistons from moving_block BEs so
+    // reverse-look up external pistons from moving_block BEs so
     // their visual timelines (and hidden cells) are ready BEFORE the build.
     try {
         observeExternalPistonsBeforeBuild(
@@ -6216,7 +6222,7 @@ void drawOverlayImpl(
     }
 
     bool needBuild   = false;
-    bool fullRebuild = true; // only a plain dirty edit may use 0.6.47 chunk incremental
+    bool fullRebuild = true; // only a plain dirty edit may use chunk incremental
     {
         std::lock_guard<std::mutex> lock(g_builtMutex);
         if (!g_built || !g_built->valid) {
@@ -6232,7 +6238,7 @@ void drawOverlayImpl(
             // starts.
             needBuild = true;
         } else if (g_built->dirLightEpoch != g_dirLightEpoch.load(std::memory_order_relaxed)) {
-            // 0.6.34: the directional-light switch flipped -> rebuild the
+            // the directional-light switch flipped -> rebuild the
             // static mesh so its normal stream matches the new state.
             needBuild = true;
         } else if (g_hiddenMeshStale.exchange(false, std::memory_order_relaxed)) {
@@ -6246,7 +6252,7 @@ void drawOverlayImpl(
         } else {
             // v7 safety net: if no dirty event has ever been delivered (listener
             // not wired / event name changed), fall back to a slow 1 s refresh
-            // so live edits still appear instead of freezing forever.  0.6.46:
+            // so live edits still appear instead of freezing forever.
             // use the persistent listener latch (bench windows zero
             // g_dirtyEventSeen) and skip the blind timer for large structures
             // (>= 8x8x8), where each full rebuild costs ~36ms while the editor
@@ -6710,7 +6716,7 @@ void drawOverlayImpl(
                     material = blendMaterial;
                     if (!material.mRenderMaterialInfoPtr) continue;
                 }
-                // v0.6.5 diagnostic: dump the sampler state bytes once per layer
+                // diagnostic: dump the sampler state bytes once per layer
                 {
                     static std::atomic<int> dumped{0};
                     if (verboseLogging() && ::structfix::preview::diagLogCapped(dumped, 8)) {
@@ -7321,7 +7327,7 @@ void noteBlockChanged(int x, int y, int z) {
     g_boxDirtyZ.store(z, std::memory_order_relaxed);
     g_boxDirty.store(true, std::memory_order_relaxed);
     g_dirtyEventInBox.fetch_add(1, std::memory_order_relaxed);
-    // 0.6.47: hand over the exact dirty cells so incremental rebuilds never
+    // hand over the exact dirty cells so incremental rebuilds never
     // miss multi-cell edits coalesced into a single frame.  Overflow triggers
     // a full rebuild rather than silently dropping cells.
     {
@@ -7349,7 +7355,7 @@ void setBboxInF10(bool on) {
     g_bboxInF10.store(on, std::memory_order_relaxed);
 }
 
-// 0.6.34: unified directional-light switch (declared in PistonArmPreview.h so
+// unified directional-light switch (declared in PistonArmPreview.h so
 // the moving-block draw reads the same state as the static mesh build).
 bool directionLight() {
     return g_dirLight.load(std::memory_order_relaxed);
@@ -7699,7 +7705,7 @@ void restoreF10TileLightAfterArm() {
 }
 
 
-// 0.6.11: atlas size accessors for the self-drawn moving blocks (see
+// atlas size accessors for the self-drawn moving blocks (see
 // PistonArmPreview.cpp).  g_atlasTexW/H live in the anonymous namespace above.
 int uvAtlasTexW() { return g_atlasTexW > 0 ? g_atlasTexW : 2048; }
 int uvAtlasTexH() { return g_atlasTexH > 0 ? g_atlasTexH : 1024; }

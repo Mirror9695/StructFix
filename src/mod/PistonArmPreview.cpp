@@ -266,7 +266,7 @@ struct PistonChain {
     // ordinary piston has an empty hideCells -> hides nothing -> the block in
     // front never vanishes.
     std::vector<::BlockPos> hideCells;
-    // 0.6.12: carried self-drawn piston arm.  When the payload of a moving
+    // carried self-drawn piston arm. When the payload of a moving
     // block is ITSELF a piston base (a piston pushed by another piston), its
     // arm is not tied to a static cell: the arm slides with the moving block.
     // A piston carried by another piston does not drive its own leg, so the
@@ -324,7 +324,7 @@ bool segLiveForHide(PistonVisual const& v, double now) {
     if (v.visualState == 3 && !v.sticky) return false;   // ordinary retract: nothing moves
     double const deadline = std::max(v.ownerUntil, v.holdUntil);
     if (deadline <= 1e-9 || now >= deadline) return false;
-    // 0.6.15 (A): the hidden cells follow the VISUAL leg, not the native
+    // the hidden cells follow the VISUAL leg, not the native
     // landing.  The engine lands the block 2 gt after the flip, but the leg
     // can run for durationTicks (4 gt setting), and events can interrupt it:
     // the cells being hidden is only meaningful while the leg still has
@@ -332,7 +332,7 @@ bool segLiveForHide(PistonVisual const& v, double now) {
     // (evalVisualExt at its target), so a landed cell never stays hidden after
     // the visual has already reached its end pose.
     //
-    // 0.6.33: AFTER the leg has arrived the handover hold keeps the cell
+    // AFTER the leg has arrived the handover hold keeps the cell
     // owned until the real block has actually LANDED.  The engine places the
     // real block ~1.3 gt AFTER a 2 gt leg ends (log: landed=1 observed with
     // ownerRemain=-1.35 on average for dur=2).  The old `cur == target ->
@@ -534,7 +534,7 @@ float observePistonLocked(
         float const  distB    = std::abs(target - curB);
         double const lenTicks = scaledSegLenTicks(durTicks, distB);
         double const d        = v.lastFlipTime > 0.0 ? B - v.lastFlipTime : -1.0; // TICKS
-        // 0.6.16 (E): an interrupt can only happen at 2 gt after the animation
+        // an interrupt can only happen at 2 gt after the animation
         // started.  The vanilla piston leg lasts 2 gt and the next event can
         // only fire at that tick boundary; if the leg ran past 2 gt without a
         // new event it must be allowed to complete its full duration.  So:
@@ -571,7 +571,7 @@ float observePistonLocked(
         }
         v.lastFlipTime = B;
         if (usedLen > 0.0) {
-            // 0.6.16 (E): only a legal in-window interrupt shortens the new
+            // only a legal in-window interrupt shortens the new
             // leg to the remaining distance (usedLen = lenTicks); otherwise
             // the leg gets the full durationTicks (usedLen = durTicks).  No
             // residual-based shortening outside the 2gt window.
@@ -626,7 +626,7 @@ float observePistonLocked(
     // ownership deadline ahead of now (now + 2): a stopped piston stops feeding
     // it and the deadline expires on its own after 2t.  This is what keeps the
     // cells owned for any circuit period (4t/8t/12t/16t) without estimating it.
-    // 0.6.15 (A): ownership is driven by the VISUAL leg, not by the native
+    // ownership is driven by the VISUAL leg, not by the native
     // state.  The native moving state only lasts 2 gt, but our leg can run
     // durationTicks (4 gt) and can be interrupted/re-timed mid-flight; the
     // old `state == 1 || state == 3` gate stopped feeding ownerUntil after
@@ -646,7 +646,7 @@ float observePistonLocked(
 // Observation at the frame's single clock sample `now`.  The timeline advance
 // happens here (once per frame per piston); hidden cells, arm and proxy of the
 // frame all see the same value.
-// 0.6.30: carried piston cells of the current frame (set by the BE pass).
+// carried piston cells of the current frame (set by the BE pass).
 // A pushed piston's PistonArm BE can stay on the landing cell; the timeline
 // must ignore it (the carried arm path paints that arm).
 namespace {
@@ -664,7 +664,7 @@ void setCarriedPistonCells(std::vector<::BlockPos> const& cells) {
 float notePistonObservedAt(::BlockPos const& pistonPos, int state, float nativeProgress, double now) {
     double const durTicks = static_cast<double>(g_pistonDurationTicks.load(std::memory_order_relaxed)); // TICKS
     std::lock_guard<std::mutex> lk(g_visualMutex);
-    // 0.6.30: a pushed piston's PistonArm BE on its landing cell is NOT the
+    // a pushed piston's PistonArm BE on its landing cell is NOT the
     // piston's own arm timeline -- the carried arm path draws it.  Return 0
     // (retracted) and do not touch the timeline.
     for (auto const& c : g_carriedPistonCells) {
@@ -758,7 +758,7 @@ void notePistonLandingAt(::BlockPos const& pistonPos, bool destLanded, double no
         return;
     }
     if (destLanded) {
-        // 0.6.32: when the destination cell is LANDED (the real block is
+        // when the destination cell is LANDED (the real block is
         // there, 2 gt after the flip), there is nothing to hold for: the
         // hidden/ownership set must be released when the VISUAL leg ends
         // (segLiveForHide: ownerUntil = leg end = the configured duration),
@@ -767,7 +767,7 @@ void notePistonLandingAt(::BlockPos const& pistonPos, bool destLanded, double no
         // duration the target cell's real block was still hidden for
         // ownerUntil + 4 (4 gt) before it appeared ("the real block always
         // shows at 4 gt regardless of the configured duration").
-        // 0.6.33: segLiveForHide now honors the hold after the leg arrives, so
+        // segLiveForHide now honors the hold after the leg arrives, so
         // this early clear is the instant handover (proxy end pose -> real
         // block) for the normal case where the engine lands ~1.3 gt AFTER a
         // 2 gt leg ends.
@@ -775,7 +775,7 @@ void notePistonLandingAt(::BlockPos const& pistonPos, bool destLanded, double no
         return;
     }
     // Destination not landed yet: arm / keep the bounded handover hold.
-    // 0.6.33: the hold is now what bridges the post-leg gap (see segLiveForHide):
+    // the hold is now what bridges the post-leg gap (see segLiveForHide):
     // it may also START after ownerUntil expired - whenever the leg already
     // arrived (tau >= ownerUntil) and the destination still holds no real
     // block, keep the cell owned up to ownerUntil + grace.  Once the block
@@ -979,7 +979,7 @@ bool notePistonChainCells(
 
 namespace {
 PreviewCellPredicate g_previewCellPredicate = nullptr;
-// 0.6.13: world lookup used to infer a carried piston's facing.
+// world lookup used to infer a carried piston's facing.
 CarriedArmFacingLookup g_carriedFacingLookup{};
 }
 void setPreviewCellPredicate(PreviewCellPredicate fn) {
@@ -989,7 +989,7 @@ void setCarriedArmFacingLookup(CarriedArmFacingLookup lookup) {
     g_carriedFacingLookup = lookup;
 }
 
-// 0.6.31: the MB face-patch master switch (0.6.27-0.6.30) was removed together
+// the MB face-patch master switch was removed together
 // with the whole face-patch block -- pure tessellator output now.
 
 void notePistonChainSticky(::BlockPos const& pistonPos, bool sticky, int legId, bool expanding) {
@@ -1035,7 +1035,7 @@ void fillMovingBlocksFromCache(std::vector<MovingBlockDrawInput>& blocks) {
     fillMovingBlocksFromCache(blocks, nowTicks());
 }
 
-// 0.6.12: carried piston arms.  A piston base that is itself the payload of
+// carried piston arms. A piston base that is itself the payload of
 // another piston's moving block (a pushed/pulled piston) has no arm of its
 // own in the moving block mesh: the vanilla arm renderer draws the block but
 // the self-drawn arm of the carried piston would stay at the static cell
@@ -1092,7 +1092,7 @@ void fillMovingBlocksFromCache(std::vector<MovingBlockDrawInput>& blocks, double
     for (auto const& cs : cells) {
         if (!cs.proxy || !cs.payload) continue;
         if (cs.facing < 0 || cs.facing >= 6) continue;
-        // 0.6.16: an ORDINARY piston's retract leg moves NO block: even if a
+        // an ORDINARY piston's retract leg moves NO block: even if a
         // payload-carrying candidate slipped through (cache/scan residue), the
         // proxy must never be drawn for it -- this was the `ordinaryRetractProxy`
         // count in the audit (it should stay 0).  Check the timeline directly.
@@ -1340,7 +1340,7 @@ void appendArmGeometry(::mce::MeshData& data, int facing, float ext, glm::vec3 c
     // way compared with the unmirrored basis (180 deg is mirror-invariant).
     auto emitFace = [&](Box const& b, glm::vec3 const& nLocal, glm::vec3 const& e1, glm::vec3 const& e2,
                         glm::vec2 const& uvMin, glm::vec2 const& uvMax, int rot, bool mirror) {
-        // 0.6.11: the rects are already inset by pairUV()/insetRect() below
+        // the rects are already inset by pairUV()/insetRect() below
         // (same span/512 rule as the static preview mesh, in this sheet's own
         // texel units: 1/512 of each rect's texel count per side).
         glm::vec2 const insMin = uvMin;
@@ -1376,7 +1376,7 @@ void appendArmGeometry(::mce::MeshData& data, int facing, float ext, glm::vec3 c
             };
             data.mPositions->push_back(q[k] + offset);
             data.mColors->push_back(col);
-            // 0.6.37: unified directional-light switch now covers piston arms
+            // unified directional-light switch now covers piston arms
             // too.  ON = the same world normal that drives faceBrightness(nW);
             // OFF = constant up (fixed face-brightness table only), the old look.
             data.mNormals->push_back(
@@ -1395,7 +1395,7 @@ void appendArmGeometry(::mce::MeshData& data, int facing, float ext, glm::vec3 c
     // the corrected bindings.)
     // region A (16 px strips) -> 16x4x16 plate: red/blue 16x16 at x16..31 /
     // x32..47 y0..15; sides four 16x4 strips y16..19 in order +X,-X,+Z,-Z.
-    // 0.6.11: every rect is inset on BOTH sides by span / (uvEdgeInsetDiv() *
+    // every rect is inset on BOTH sides by span / (uvEdgeInsetDiv() *
     // rectTexels) -- the same span/512 factor the static preview mesh uses,
     // measured in this sheet's own texels.  (The sheet is a standalone 128x32
     // texture, NOT the terrain atlas: 1/512 terrain-texel would be ~0 and
@@ -1965,12 +1965,12 @@ void drawMovingBlocksBatch(
                     p.z - 0.5f + mb.posZ + mb.slideZ
                 };
             }
-            // 0.6.31: the whole moving-block FACE PATCH block (missing-face
-            // backfill + transparent interface patch, 0.6.1-0.6.30) was
+            // the whole moving-block FACE PATCH block (missing-face
+            // backfill + transparent interface patch) was
             // removed -- it never fixed the glass interface problem and
             // introduced a z-fight on one glass face.  Pure tessellator
-            // output now (see CHANGELOG 0.6.31).
-            // 0.6.11: apply the same span/512 edge inset the static preview
+            // output now.
+            // apply the same span/512 edge inset the static preview
             // mesh uses (clampAtlasUVs) to EVERY moving-block quad -- the
             // tessellated wrapped-block faces as well as the patch faces
             // above -- so the self-drawn moving blocks get the same clean
@@ -2017,7 +2017,7 @@ void drawMovingBlocksBatch(
                 }
             }
             size_t const to = poss.size();
-            // 0.6.34: directional-light switch (same state the static mesh
+            // directional-light switch (same state the static mesh
             // build reads).  OFF = no real face normals: the normal stream of
             // every moving-block quad is flattened to the same constant up
             // vector the static mesh uses, so no normal-based light reaches
@@ -2218,7 +2218,7 @@ std::vector<CellState> buildCellStatesLocked(std::vector<std::uint64_t> const& p
                 if (!dup) cands.push_back(Cand{c, cit->second.facing >= 0 ? cit->second.facing : -1, nullptr});
             }
         }
-        // 0.6.15 (C1): a PISTON BASE sitting on one of this leg's chain cells
+        // a PISTON BASE sitting on one of this leg's chain cells
         // (a carried piston) must ALSO be hidden from the static mesh so the
         // sliding proxy does not show the target cell's real block underneath.
         // The chain's hideCells only lists cells with a resolved payload; the
@@ -2244,7 +2244,7 @@ std::vector<CellState> buildCellStatesLocked(std::vector<std::uint64_t> const& p
                 cands.push_back(Cand{c, cit->second.facing >= 0 ? cit->second.facing : -1, nullptr});
             }
         }
-        // 0.6.31: the ARM COLLISION BLOCK HIDING (0.6.16 D + 0.6.27 binding) was
+        // the ARM COLLISION BLOCK HIDING was
         // REMOVED.  The static mesh never draws piston_arm_collision /
         // sticky_piston_arm_collision at all (MaxPreview skips that name
         // unconditionally), so hiding it here only inflated the hidden-set
@@ -2357,7 +2357,7 @@ std::size_t collectHiddenCellsFastAt(
     return added;
 }
 
-// 0.6.11: uvEdgeInsetDiv / uvAtlasTexW / uvAtlasTexH are defined in
+// uvEdgeInsetDiv / uvAtlasTexW / uvAtlasTexH are defined in
 // MaxPreview.cpp inside the same namespace; the self-drawn piston arms and
 // moving blocks read them to apply the same span/512 inset as the static
 // preview mesh.
@@ -2381,17 +2381,17 @@ void collectCarriedPistonArms(double now, std::vector<CarriedPistonArm>& out) {
         std::string const name = cs.payload->getTypeName();
         bool const isPiston = (name == "minecraft:piston" || name == "minecraft:sticky_piston");
         if (!isPiston) continue;
-        // 0.6.13: a pushed/pulled piston is ALWAYS retracted (an extended
+        // a pushed/pulled piston is ALWAYS retracted (an extended
         // piston is immovable per vanilla rules), so the carried arm is drawn
         // retracted (ext = 0, constant) and only slides with the carrier.
         // NEVER derive the arm's ext from the carrier's progress: that is what
         // made the carried arm play an extend animation while moving.
         float const to = cs.expanding ? 1.0f : 0.0f;
-        // 0.6.21: cs.k is 0 when cellKOf could not place the cell on the
+        // cs.k is 0 when cellKOf could not place the cell on the
         // push axis.  Only use the geometric derivation when the cell really
         // IS on the axis AND in front of the piston (same rule as cellKOf);
-        // otherwise keep the old 1+ext fallback.  (0.6.20 derived k from
-        // dot unconditionally, which could pick a wrong k for an off-axis cell
+        // otherwise keep the old 1+ext fallback. An earlier version derived k
+        // from dot unconditionally, which could pick a wrong k for an off-axis cell
         // and put the carried arm at a wrong slide -> the carried piston
         // looked like it vanished for a few frames.)
         int k = cs.k;
@@ -2424,7 +2424,7 @@ void collectCarriedPistonArms(double now, std::vector<CarriedPistonArm>& out) {
         slide.z = kFacingDir[cs.facing][2] * sk + static_cast<float>(cs.pistonPos.z) - static_cast<float>(cs.cell.z);
         CarriedPistonArm ca;
         ca.pistonPos = cs.cell;
-        // 0.6.14: the carried piston's OWN base block (payload) is a piston:
+        // the carried piston's OWN base block (payload) is a piston:
         // `cs.payload` is that block instance (it carries its facing_direction
         // state, unlike an arm-collision neighbour guess).  Only when the
         // payload has no state (null) do we fall back to the old neighbour
@@ -2463,7 +2463,7 @@ void collectCarriedPistonArms(double now, std::vector<CarriedPistonArm>& out) {
     }
 }
 
-// 0.6.13: infer a carried piston's facing from the world.  A piston being
+// infer a carried piston's facing from the world. A piston being
 // pushed/pulled is always retracted, so its arm cell (piston_arm_collision)
 // sits right next to its base in the direction it faces; when the base is
 // already a genuine piston block in the world, read the state directly.
@@ -2492,7 +2492,7 @@ int resolveCarriedPistonFacing(::BlockPos const& cell, CarriedArmFacingLookup co
 }
 
 
-// 0.6.14: "the piston BASE is the information source" -- a piston base block
+// "the piston BASE is the information source" -- a piston base block
 // (minecraft:piston / minecraft:sticky_piston) that sits on a chain cell of
 // another piston's CURRENT leg (the base itself is being pushed/pulled) draws
 // its OWN retracted arm in its own cell, oriented by ITS OWN facing_direction
@@ -2553,7 +2553,7 @@ void collectPistonBaseArms(double now, std::vector<CarriedPistonArm>& out) {
         }
         if (dup) continue;
         float const to = it.expanding ? 1.0f : 0.0f;
-        // 0.6.20: same k<=0 derivation as collectCarriedPistonArms.
+        // same k<=0 derivation as collectCarriedPistonArms.
         int kk = it.k;
         if (kk <= 0) {
             int const d[3] = {it.cell.x - it.carrier.x, it.cell.y - it.carrier.y, it.cell.z - it.carrier.z};

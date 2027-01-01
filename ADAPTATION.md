@@ -19,7 +19,7 @@
 - **平滑来源**：`PistonArmPreview.cpp` 的视觉时钟 + 每活塞时间线 `PistonVisual`（QPC 秒），由段模型驱动；`config.json` `"pistonDuration"`（0.5~4 gt，0=关；默认 2），命令 `/structfix rule preview pistonduration <gt>`。
 - **关键接口**：
   - `notePistonObserved(pistonPos, state, nativeProgress)`：BE 循环每帧调用，观测状态翻转并推进段；native 状态 1↔3 翻转时立即从当前 `cur` 转向新目标，段长 = `base × |target-cur|`，其中 `base` 取实测 native 翻转间隔（落在 `duration±50%` 内时），否则取配置时长。段必须跑完，不排队（排队会产生拍频）。
-  - `notePistonObservedAt(...)` / `notePistonChainCells(...)`：界外活塞反查与可见链格登记，0.6.43 起 `observeExternalPistonsBeforeBuild()` 用结构 AABB±1 内的 MB 组件反查 `MovingBlockActor::mPistonBlockPos` 指向的界外 `PistonBlockActor`，复用同一套 `VisualLeg` 时间线，使界外活塞推入的 MB 也平滑。
+  - `notePistonObservedAt(...)` / `notePistonChainCells(...)`：界外活塞反查与可见链格登记：`observeExternalPistonsBeforeBuild()` 用结构 AABB±1 内的 MB 组件反查 `MovingBlockActor::mPistonBlockPos` 指向的界外 `PistonBlockActor`，复用同一套 `VisualLeg` 时间线，使界外活塞推入的 MB 也平滑。
   - `pistonVisualExt()`：提供当前视觉延伸值，供 MB 与自绘臂共享；`pistonVisuallyAnimating()` / `pistonAnimatingSignature()` 决定静态网格隐藏集与重建时机。
   - `pistonDuration` 每 0.5~4 gt 热重读；`holdUntil` / `segLiveForHide` 保证视觉腿到达后、真方块落地前继续持有所有权，真方块落地即释放。
 - **隐藏集与缓存前提**：`buildInto` 对 `pistonVisuallyAnimating(p)` 为真的活塞隐藏 `piston+F`、`piston+2F`；`hiddenSig` 变化触发重建。8³ 区块 quad 缓存假设计算几何的世界变化均发 `BlockChangedEvent`，影响半径严格 1 格（6 邻面剔除 + 液体 3×3 角高度）；方向光切换（`g_dirLightEpoch`）、serial、隐藏集变化走全量重建。

@@ -80,7 +80,7 @@ class BlockSource;
 //      direction state is restored once after the whole batch
 //      (restoreF10TileLightAfterArm -> MaxPreview's writeF10TileLightWImpl).
 //   The arm's vertex normal stream follows the SAME `directionLight()` switch
-//   as static blocks and moving-block proxies (0.6.37): OFF = constant (0,1,0)
+// as static blocks and moving-block proxies: OFF = constant (0,1,0)
 //   normals (fixed face-brightness table only, the historical look); ON = real
 //   WORLD face normals (rot3 applied, same normal that keys faceBrightness), so
 //   normal-based directional light hits arms, blocks and MB proxies alike.
@@ -97,17 +97,17 @@ class BlockSource;
 
 namespace structfix::max_preview {
 
-// 0.6.11: shared UV edge inset for tiled-atlas quads (static preview mesh,
+// shared UV edge inset for tiled-atlas quads (static preview mesh,
 // self-drawn moving blocks, self-drawn piston arms).
-//  - uvEdgeInsetDiv: inset factor (span/512) -- the 0.6.9 sweet spot where a
-//    full tile is clean yet more complete than span/256; 0.6.10 (span/1024)
-//    showed seams.
+// - uvEdgeInsetDiv: inset factor (span/512) -- the sweet spot where a
+// full tile is clean yet more complete than span/256, while
+//    span/1024 showed seams.
 //  - uvAtlasTexW/H: terrain-atlas pixel sizes (2048x1024, non-square).
 float uvEdgeInsetDiv();
 int  uvAtlasTexW();
 int  uvAtlasTexH();
 
-// 0.6.12: a self-drawn piston arm whose piston base is being carried by
+// a self-drawn piston arm whose piston base is being carried by
 // ANOTHER piston's moving block (a pushed/pulled piston).  Its arm must slide
 // with that moving block.  Returned by collectCarriedPistonArms(): one entry
 // per piston that currently has a proxy moving block whose wrapped payload is
@@ -124,11 +124,11 @@ struct CarriedPistonArm {
     float      slideX = 0.0f, slideY = 0.0f, slideZ = 0.0f; // world slide from pistonPos
 };
 
-// 0.6.12: carried piston arms (a piston base being moved by another piston's
+// carried piston arms (a piston base being moved by another piston's
 // moving block).  Fills `out` with one entry per carried piston at `nowTicks`.
 void collectCarriedPistonArms(double nowTicks, std::vector<CarriedPistonArm>& out);
 
-// 0.6.14: "the piston base is the information source" flavour of the carried
+// "the piston base is the information source" flavour of the carried
 // arm.  A piston base block (minecraft:piston / minecraft:sticky_piston) that
 // sits on a chain cell of another piston's CURRENT leg (i.e. the base itself
 // is being pushed/pulled, even if the engine did not expose it as a wrapped
@@ -138,7 +138,7 @@ void collectCarriedPistonArms(double nowTicks, std::vector<CarriedPistonArm>& ou
 // Fills `out` with one entry per such piston base (dedup by cell).
 void collectPistonBaseArms(double nowTicks, std::vector<CarriedPistonArm>& out);
 
-// 0.6.13: facing (0..5) of a carried piston base at `cell`, resolved from the
+// facing (0..5) of a carried piston base at `cell`, resolved from the
 // world: an EXTENDED piston is immovable, so a piston being carried is always
 // retracted and its arm cell (piston_arm_collision) is adjacent to its base.
 // The scan looks at the 6 neighbours of `cell` (plus the cell itself) for an
@@ -148,7 +148,7 @@ void collectPistonBaseArms(double nowTicks, std::vector<CarriedPistonArm>& out);
 struct CarriedArmFacingLookup {
     // returns the block name at (x,y,z), or an empty string
     std::string (*nameAt)(void* ctx, int x, int y, int z) = nullptr;
-    // 0.6.14: facing_direction (0..5) of the piston base at (x,y,z), or -1
+    // facing_direction (0..5) of the piston base at (x,y,z), or -1
     // when the block there is not a piston base.
     int (*facingAt)(void* ctx, int x, int y, int z) = nullptr;
     void* ctx = nullptr;
@@ -158,7 +158,7 @@ int resolveCarriedPistonFacing(::BlockPos const& cell, CarriedArmFacingLookup co
 // the BlockSource; called once at init).
 void setCarriedArmFacingLookup(CarriedArmFacingLookup lookup);
 
-// 0.6.30: cells of the carried (pushed/pulled) pistons for the current frame.
+// cells of the carried (pushed/pulled) pistons for the current frame.
 // A pushed piston's PistonArm BE can sit on its landing cell; notePistonObservedAt
 // must ignore such a cell (the carried arm path is the only arm painter for a
 // pushed piston).  set is called by the BE pass after the armBatch draw;
@@ -182,7 +182,7 @@ struct PistonArmDrawInput {
     // corner, so the caller passes renderPos + 0.5); the mesh is built around
     // this centre so per-facing rotations pivot correctly.
     float posX = 0.0f, posY = 0.0f, posZ = 0.0f;
-    // 0.6.12: this arm is the arm of a piston that is being CARRIED by another
+    // this arm is the arm of a piston that is being CARRIED by another
     // piston's moving block (a pushed/pulled piston).  `posX/Y/Z` then already
     // includes the carrier's slide; the ext is the carried piston's own arm.
     bool  carried = false;
@@ -314,7 +314,7 @@ void  setPistonAnimDuration(float ticks);
 float pistonAnimDuration();
 void  resetPistonVisuals();
 
-// 0.6.34: unified directional-light switch for the preview.
+// unified directional-light switch for the preview.
 // OFF = static block mesh normals are the constant (0,1,0) and the moving-block
 // proxy supplies no real face normals (the old look: fixed per-face brightness
 // table only).  ON = both use REAL face normals (the tessellator's own), so a

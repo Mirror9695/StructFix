@@ -323,7 +323,7 @@ void SilenceManager::loadConfig(std::string const& path) {
     }
     mWaterlog.store(waterlog, std::memory_order_relaxed);
     mConstructs.store(readJsonBool(content, "constructs", true), std::memory_order_relaxed);
-    // 0.6.48: "feedback" replaces "announce"; accept the old key so existing
+    // "feedback" replaces "announce"; accept the old key so existing
     // configs keep their choice, and saveConfig rewrites it as "feedback".
     mFeedback.store(readJsonBool(content, "feedback", readJsonBool(content, "announce", true)), std::memory_order_relaxed);
     // The active observer-input mute is transient by design: always load as Off so a
@@ -354,7 +354,7 @@ void SilenceManager::loadConfig(std::string const& path) {
         if (dur > 4.0f) dur = 4.0f; // v0.5.3-v19.8.1: range 0..4 ticks
         ::structfix::max_preview::setPistonAnimDuration(dur);
     }
-    // 0.6.34: unified directional-light switch (static blocks + moving blocks).
+    // unified directional-light switch (static blocks + moving blocks).
     // "directionLight": true = real face normals on both (directional light on);
     // false = flat face brightness table only (the old look).  Default false.
     {

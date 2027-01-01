@@ -1,0 +1,63 @@
+name: 反馈 Bug
+description: 报告一个可复现的问题
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请先搜索是否已有相同 Issue；能提供日志与截图会大大加快定位。
+  - type: textarea
+    id: what
+    attributes:
+      label: 问题描述
+      description: 发生了什么？与预期有什么不同？
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 进入结构方块界面 / F10 预览，范围为 ...
+        2. 触发布局 ...
+        3. 现象 ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: StructFix 版本
+      placeholder: "例如 0.1.1（见 VERSION 或启动日志）"
+    validations:
+      required: true
+  - type: textarea
+    id: env
+    attributes:
+      label: 运行环境
+      value: |
+        - 游戏版本（如 1.26.60.05）：
+        - LeviLamina 版本（如 26.60.14）：
+        - 其他同时启用的模组（是否启用 OptiPiston 等）：
+        - 相关配置：`/structfix status` 输出或 config.json
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志与截图
+      description: 把相关日志行（如 `[StructFix]` 开头）和截图拖到这里；F9 快照可直接附上。
+    validations:
+      required: false

@@ -5,3 +5,5 @@
 /build_last.log
 /*.log
 /.vscode/
+*.pdb
+*.zip
