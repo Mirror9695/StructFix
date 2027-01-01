@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1 (2027-01-01)
+
+- 修复 F9 透明 PNG 快照在窗口宽度非 64 像素倍数时整幅错位（#2）：回读行跨度改用 D3D12 对齐后的 `Footprint.RowPitch`，不再使用未对齐的 `RowSizeInBytes`
+
 ## 0.1.0 (2026-12-30)
 
 首个公开版本。遵循 Semantic Versioning：0.x 阶段接口仍可能调整，待与 OptiPiston 适配稳定后再发布 1.0.0。

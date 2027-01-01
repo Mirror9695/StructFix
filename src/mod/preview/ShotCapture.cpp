@@ -355,10 +355,16 @@ bool readbackFrame(void* swapChainPtr, RawFrame& out, std::string& err) {
 
     UINT64                            totalBytes = 0;
     UINT                              numRows    = 0;
-    UINT64                            rowPitch   = 0;
+    UINT64                            rowSize    = 0; // unaligned row size (width * 4)
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout{};
-    deviceRaw->GetCopyableFootprints(&bbDesc, 0, 1, 0, &layout, &numRows, &rowPitch, &totalBytes);
-    if (totalBytes == 0 || rowPitch == 0) {
+    deviceRaw->GetCopyableFootprints(&bbDesc, 0, 1, 0, &layout, &numRows, &rowSize, &totalBytes);
+    // The readback copy lays rows out at Footprint.RowPitch (256-byte aligned),
+    // NOT at RowSizeInBytes.  Using the unaligned row size only worked while
+    // 4*width happened to be a multiple of 256 (e.g. a 2560px-wide window);
+    // after a window resize to any other width every row was read at the wrong
+    // stride and the solved PNG came out as diagonal streaks.
+    UINT const rowPitch = layout.Footprint.RowPitch;
+    if (totalBytes == 0 || rowPitch == 0 || rowSize == 0) {
         err = "empty copyable footprint";
         return false;
     }
@@ -490,7 +496,7 @@ bool readbackFrame(void* swapChainPtr, RawFrame& out, std::string& err) {
     out.w        = w;
     out.h        = h;
     out.fmt      = fmt;
-    out.rowPitch = static_cast<UINT>(rowPitch);
+    out.rowPitch = rowPitch;
     out.bbIndex  = bbIndex;
     out.qi3Ok    = qi3Ok;
     readback->Unmap(0, nullptr);

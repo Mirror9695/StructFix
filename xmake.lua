@@ -19,7 +19,7 @@ end
 target("structfix")
     add_rules("@levibuildscript/linkrule")
     -- Keep modVersion in sync with VERSION (release.ps1 -Check enforces this).
-    add_rules("@levibuildscript/modpacker", {modVersion = "0.1.0"})
+    add_rules("@levibuildscript/modpacker", {modVersion = "0.1.1"})
     if is_plat("windows") then
         add_defines("NOMINMAX", "UNICODE", "_HAS_CXX23=1")
         set_exceptions("none") -- To avoid conflicts with /EHa.
