@@ -44,6 +44,22 @@ struct Options {
     // Number of mip levels to rebuild, including L0. 4 matches terrain_texture.json.
     uint32_t mipLevels = 4;
 
+    // Coverage-preserving mip alpha: each coarse texel takes the MAX alpha of
+    // its footprint (and alpha-weighted RGB) instead of box-averaged alpha.
+    // Alpha-test cutouts with sparse opaque pixels (redstone dust/wire ~79-92%
+    // transparent, torches ~90%) would otherwise fall below the alpha-test
+    // threshold at coarse mips and vanish at grazing preview angles, where the
+    // 2D terrain atlas is sampled instead of the world's per-tile arrays.
+    bool preserveCutoutAlpha = true;
+
+    // Soften only the final (coarsest) mip level by blending its full-footprint
+    // box average with the previous level's texel detail (0 = pure box average,
+    // 1 = full previous-level detail). An orthographic preview has constant UV
+    // derivatives across a quad and no L4 fallback, so reaching L3 is a hard
+    // whole-face lod cliff; retaining ~60% of L2 detail pushes that cliff back
+    // and halves the visual jump. L0..L2, UVs and tile layout stay untouched.
+    float coarseMipDetail = 0.6f;
+
     // Explicit valid tile rectangles. When empty, tiles are detected from the
     // 16px grid: any cell containing a pixel with alpha >= alphaMin is valid.
     // Explicit rects are preferred in-game because they never misclassify a
@@ -79,12 +95,14 @@ std::vector<uint8_t> buildTileMask(Image const& source, Options const& opts);
 
 // Fill holes with nearest visible edge color (Chamfer 3/4 multi-source Dijkstra
 // with bucket queue), then rebuild the mip chain with direct 2^k box averaging.
+// With opts.preserveCutoutAlpha (default), mips keep coverage-preserving alpha.
 // Throws std::invalid_argument on malformed input.
 Result padAtlas(Image const& source, Options const& opts = {});
 
 // Direct 2^level x 2^level box downsample from an L0 image. Avoids cascaded
 // integer rounding so every rebuilt mip level matches the ideal tile average
-// with zero error.
-Image downsampleLevel(Image const& l0, uint32_t level);
+// with zero error. When preserveAlpha is true, alpha is the footprint MAX and
+// RGB is alpha-weighted (cutout coverage preservation).
+Image downsampleLevel(Image const& l0, uint32_t level, bool preserveAlpha = false);
 
 } // namespace structfix::atlas_edge_pad

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <stdexcept>
 
 namespace structfix::atlas_edge_pad {
@@ -112,7 +113,7 @@ std::vector<uint8_t> buildTileMask(Image const& source, Options const& opts) {
     return mask;
 }
 
-Image downsampleLevel(Image const& l0, uint32_t level) {
+Image downsampleLevel(Image const& l0, uint32_t level, bool preserveAlpha) {
     if (l0.empty() || level == 0) return l0;
     uint32_t const s = 1u << level;
     if (s > l0.width || s > l0.height) return Image{};
@@ -125,19 +126,47 @@ Image downsampleLevel(Image const& l0, uint32_t level) {
         size_t const dr = static_cast<size_t>(y) * w * 4u;
         for (uint32_t x = 0; x < w; ++x) {
             size_t const doff = dr + static_cast<size_t>(x) * 4u;
-            uint64_t sum[4] = {0, 0, 0, 0};
+            uint64_t sum[4]   = {0, 0, 0, 0};
+            uint64_t wsum[3]  = {0, 0, 0};
+            uint64_t wsumA    = 0;
+            uint8_t  maxA     = 0;
             for (uint32_t dy = 0; dy < s; ++dy) {
                 size_t const sr = static_cast<size_t>(y * s + dy) * l0.width * 4u + static_cast<size_t>(x * s) * 4u;
                 for (uint32_t dx = 0; dx < s; ++dx) {
                     size_t const si = sr + static_cast<size_t>(dx) * 4u;
-                    sum[0] += l0.rgba[si + 0];
-                    sum[1] += l0.rgba[si + 1];
-                    sum[2] += l0.rgba[si + 2];
-                    sum[3] += l0.rgba[si + 3];
+                    if (!preserveAlpha) {
+                        sum[0] += l0.rgba[si + 0];
+                        sum[1] += l0.rgba[si + 1];
+                        sum[2] += l0.rgba[si + 2];
+                        sum[3] += l0.rgba[si + 3];
+                    } else {
+                        uint32_t const a = l0.rgba[si + 3];
+                        if (a != 0) {
+                            wsum[0] += static_cast<uint64_t>(l0.rgba[si + 0]) * a;
+                            wsum[1] += static_cast<uint64_t>(l0.rgba[si + 1]) * a;
+                            wsum[2] += static_cast<uint64_t>(l0.rgba[si + 2]) * a;
+                            wsumA += a;
+                            if (a > maxA) maxA = static_cast<uint8_t>(a);
+                        }
+                    }
                 }
             }
-            for (uint32_t c = 0; c < 4; ++c) {
-                out.rgba[doff + c] = static_cast<uint8_t>((sum[c] + half) / count);
+            if (preserveAlpha) {
+                // Coverage-preserving alpha: a coarse texel stays visible when
+                // any L0 texel in its footprint is opaque, so sparse cutouts
+                // (redstone dust/torch) survive alpha-test at L2/L3 instead of
+                // being diluted below the threshold and disappearing.
+                out.rgba[doff + 3] = maxA;
+                if (wsumA != 0) {
+                    uint64_t const halfA = wsumA / 2u;
+                    for (uint32_t c = 0; c < 3; ++c) {
+                        out.rgba[doff + c] = static_cast<uint8_t>((wsum[c] + halfA) / wsumA);
+                    }
+                }
+            } else {
+                for (uint32_t c = 0; c < 4; ++c) {
+                    out.rgba[doff + c] = static_cast<uint8_t>((sum[c] + half) / count);
+                }
             }
         }
     }
@@ -232,8 +261,38 @@ Result padAtlas(Image const& source, Options const& opts) {
     res.mips.reserve(opts.mipLevels);
     res.mips.push_back(padded);
     for (uint32_t level = 1; level < opts.mipLevels; ++level) {
-        Image next = downsampleLevel(padded, level);
+        Image next = downsampleLevel(padded, level, opts.preserveCutoutAlpha);
         if (next.empty()) break;
+        // Soften only the last level: blend the full 2^level average with the
+        // highest-alpha texel of the matching 2x2 footprint in the previous
+        // level. Cutouts keep their alpha coverage, opaque surfaces lose half
+        // the L2->L3 blur jump, and the grazing-angle lod cliff moves back.
+        if (level + 1 == opts.mipLevels && opts.coarseMipDetail > 0.0f && !res.mips.empty()) {
+            Image const& prev = res.mips.back();
+            if (prev.width == next.width * 2u && prev.height == next.height * 2u) {
+                float const t = std::min(1.0f, opts.coarseMipDetail);
+                for (uint32_t y = 0; y < next.height; ++y) {
+                    size_t const dr = static_cast<size_t>(y) * next.width * 4u;
+                    for (uint32_t x = 0; x < next.width; ++x) {
+                        size_t const di = dr + static_cast<size_t>(x) * 4u;
+                        size_t best = (static_cast<size_t>(y * 2u) * prev.width + x * 2u) * 4u;
+                        for (uint32_t dy = 0; dy < 2u; ++dy) {
+                            for (uint32_t dx = 0; dx < 2u; ++dx) {
+                                size_t const si =
+                                    (static_cast<size_t>(y * 2u + dy) * prev.width + x * 2u + dx) * 4u;
+                                if (prev.rgba[si + 3] > prev.rgba[best + 3]) best = si;
+                            }
+                        }
+                        for (uint32_t c = 0; c < 4u; ++c) {
+                            next.rgba[di + c] = static_cast<uint8_t>(std::lround(
+                                (1.0f - t) * static_cast<float>(next.rgba[di + c])
+                                + t * static_cast<float>(prev.rgba[best + c])
+                            ));
+                        }
+                    }
+                }
+            }
+        }
         res.mips.push_back(std::move(next));
     }
     res.l0 = padded;
