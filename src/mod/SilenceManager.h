@@ -100,11 +100,16 @@ public:
     // Structure-load torch silence: Bedrock burns out a self-powered redstone torch
     // after its counter passes 16 (the 16 toggles / 1.6 s half-pulse burst). A freshly
     // loaded torch gets a brand-new circuit capacitor at count 0, so a torch saved
-    // burned out (unlit) starts the whole half-pulse burst again. Hold unlit redstone
-    // torches inside the placement range at the "just burned out" counter value for a
-    // short window after placement, so the counter walks to the re-ignitable state
-    // silently (dark, no output) instead of pulsing. Returns how many were seeded on
-    // this call.
+    // burned out (unlit) starts the whole half-pulse burst again. Unlit redstone
+    // torches inside the placement range are held at the "just burned out" counter
+    // value (17) while the circuit classifies them:
+    //  - a torch that keeps counting past 17 after the hold is self-powered (burned
+    //    out); it is left to walk up to 33 (re-ignitable) silently - dark, no output;
+    //  - a torch whose counter stays at 17 (the circuit keeps resetting it to 0
+    //    because an external signal keeps it off) is not self-powered; the hold on it
+    //    is undone (original counter restored) and once every torch is classified the
+    //    hold ends, i.e. together with the observer/comparator windows.
+    // Returns how many torches were clamped on this call.
     int  holdLoadingTorchBurnout(::BlockSource& region);
     bool torchHoldWindowActive() const;
     int  torchHeldCount() const { return mTorchHeld.load(std::memory_order_relaxed); }
@@ -200,6 +205,24 @@ private:
         std::vector<ComparatorSnapshot> comparators;
     };
 
+    // One unlit redstone torch tracked while the torch hold window is open.
+    struct TorchHold {
+        int  x{0};
+        int  y{0};
+        int  z{0};
+        int  originCount{0};
+        int  clampTick{0};
+        bool clamped{false};     // counter was raised to 17 by the hold
+        bool selfPowered{false}; // observed counting past 17 on its own
+        bool resolved{false};    // classified and settled
+    };
+    std::vector<TorchHold> mTorchHolds;
+    // Broadcast of "torch hold ended" is deferred to tick() so the message is never
+    // sent from inside a circuit evaluation.
+    std::atomic<bool>     mTorchEndPending{false};
+    std::atomic<::Level*> mTorchEndLevel{nullptr};
+
+    void endTorchHold(::Level* level, char const* reason);
     bool pinComparatorCapacitor(::BlockSource& region, ComparatorSnapshot& snapshot, int tickOffset);
     void releaseZoneCapacitors(FreezeZone& zone);
     void pinZone(FreezeZone& zone);
@@ -210,6 +233,9 @@ private:
     std::atomic<int>  mObserverTicksLeft{0};
     std::atomic<int>  mTorchHoldTicksLeft{0};
     std::atomic<int>  mTorchHeld{0};
+    // True when at least one held torch was classified as self-powered in the current
+    // placement; only then does the hold end emit the "torch hold ended" notice.
+    std::atomic<bool> mTorchSelfPowered{false};
     int               mTorchLogBudget{0};
     std::atomic<bool> mDustHold{true};
     std::atomic<bool> mWaterlog{true};

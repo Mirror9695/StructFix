@@ -489,6 +489,7 @@ int SilenceManager::holdLoadingTorchBurnout(::BlockSource& region) {
         return 0;
     }
     int held = 0;
+    std::lock_guard lock(mMutex);
     for (auto const& entry : system->mSceneGraph->mAllComponents) {
         auto const& pos = entry.first;
         if (!inPlacementRange(region, pos)) {
@@ -501,38 +502,137 @@ int SilenceManager::holdLoadingTorchBurnout(::BlockSource& region) {
         if (component->getCircuitComponentType() != ::CircuitComponentType::RedstoneTorchCapacitor) {
             continue;
         }
-        // Only unlit torches need the hold: a lit torch is a normal light source (or a
-        // structure saved mid-burst). Seeding normal lit torches would wrongly keep
-        // them dark, so they are left alone.
-        ::Block const& block = region.getBlock(pos);
-        if (block.getTypeName().find("unlit_redstone_torch") == std::string::npos) {
+        ::Block const&    block    = region.getBlock(pos);
+        std::string const typeName = block.getTypeName();
+        if (typeName.find("redstone_torch") == std::string::npos) {
             continue;
         }
-        auto* torch = static_cast<::RedstoneTorchCapacitor*>(component);
-        if (torch->mCanReigniteFromBurnout) {
+        bool const unlit = typeName.find("unlit_redstone_torch") != std::string::npos;
+        auto*      torch = static_cast<::RedstoneTorchCapacitor*>(component);
+
+        TorchHold* rec = nullptr;
+        for (auto& r : mTorchHolds) {
+            if (r.x == pos.x && r.y == pos.y && r.z == pos.z) {
+                rec = &r;
+                break;
+            }
+        }
+
+        // Lit again (e.g. relit by an external update): nothing left to hold.
+        if (!unlit) {
+            if (rec != nullptr) {
+                rec->resolved = true;
+            }
             continue;
         }
-        // Already past the half-pulse range (a burnt-out counter, or one we already
-        // held): let the vanilla state machine keep walking it to 33 on its own.
-        if (torch->mSelfPowerCount >= 17) {
+
+        if (rec == nullptr) {
+            // Only unlit torches inside the placement range are held, and only when
+            // their counter sits below the burnout threshold (a freshly loaded
+            // capacitor starts at 0). A torch already past 17 or re-ignitable is left
+            // alone: it is not about to replay the half-pulse burst.
+            if (torch->mSelfPowerCount >= 17 || torch->mCanReigniteFromBurnout) {
+                continue;
+            }
+            TorchHold r{};
+            r.x            = pos.x;
+            r.y            = pos.y;
+            r.z            = pos.z;
+            r.originCount  = torch->mSelfPowerCount;
+            r.clampTick    = mWorldTick;
+            r.clamped      = true;
+            torch->mSelfPowerCount         = 17;
+            torch->mCanReigniteFromBurnout = false;
+            mTorchHolds.push_back(r);
+            ++held;
+            mTorchHeld.fetch_add(1, std::memory_order_relaxed);
+            if (mTorchLogBudget > 0) {
+                --mTorchLogBudget;
+                if (auto mod = ::ll::mod::NativeMod::current()) {
+                    mod->getLogger().info(
+                        "[StructFix] torch burnout held at ({},{},{}) selfPowerCount {} -> 17 (unlit)",
+                        pos.x, pos.y, pos.z, r.originCount
+                    );
+                }
+            }
             continue;
         }
-        int const before                = torch->mSelfPowerCount;
-        torch->mSelfPowerCount          = 17;
-        torch->mCanReigniteFromBurnout  = false;
-        ++held;
-        mTorchHeld.fetch_add(1, std::memory_order_relaxed);
-        if (mTorchLogBudget > 0) {
-            --mTorchLogBudget;
-            if (auto mod = ::ll::mod::NativeMod::current()) {
-                mod->getLogger().info(
-                    "[StructFix] torch burnout held at ({},{},{}) selfPowerCount {} -> 17 (unlit)",
-                    pos.x, pos.y, pos.z, before
-                );
+
+        if (rec->resolved) {
+            continue;
+        }
+
+        int const  countNow    = torch->mSelfPowerCount;
+        bool const reigniteNow = torch->mCanReigniteFromBurnout;
+
+        if (countNow > 17 || reigniteNow) {
+            // The counter keeps moving on its own: self-powered burned-out torch.
+            // Let it walk to 33 (re-ignitable) and then stop; it stays dark and silent.
+            // Let it walk to 33 (re-ignitable) and then stop; it stays dark and silent.
+            rec->selfPowered = true;
+            mTorchSelfPowered.store(true, std::memory_order_relaxed);
+            if (countNow >= 33 || reigniteNow) {
+                rec->resolved = true;
+            }
+            continue;
+        }
+
+        if (!rec->selfPowered && (mWorldTick - rec->clampTick) >= 2) {
+            // A full redstone tick passed without any self-driven increment: the
+            // circuit keeps resetting this torch to 0 because an external signal holds
+            // it off. Not self-powered -> undo the hold (restore its original counter)
+            // so it keeps normal behaviour, and stop tracking it.
+            if (rec->clamped && countNow != rec->originCount) {
+                torch->mSelfPowerCount         = rec->originCount;
+                torch->mCanReigniteFromBurnout = false;
+            }
+            rec->clamped  = false;
+            rec->resolved = true;
+            continue;
+        }
+
+        // Hold still in effect: an externally suppressed torch has its counter reset
+        // to 0 by every circuit pass, so re-apply 17 until classification completes.
+        if (countNow < 17) {
+            torch->mSelfPowerCount         = 17;
+            torch->mCanReigniteFromBurnout = false;
+            if (rec->selfPowered) {
+                // Unexpected reset of a self-powered torch mid-hold: restart its
+                // silent walk and make sure the fallback cap covers it.
+                rec->clampTick = mWorldTick;
+                int const left = mTorchHoldTicksLeft.load(std::memory_order_relaxed);
+                if (left < 36) {
+                    mTorchHoldTicksLeft.store(36, std::memory_order_relaxed);
+                }
             }
         }
     }
+
+    bool allResolved = !mTorchHolds.empty();
+    for (auto const& r : mTorchHolds) {
+        if (!r.resolved) {
+            allResolved = false;
+            break;
+        }
+    }
+    if (allResolved) {
+        endTorchHold(&region.getLevel(), "classified");
+    }
     return held;
+}
+
+void SilenceManager::endTorchHold(::Level* level, char const* reason) {
+    if (mTorchHoldTicksLeft.exchange(0, std::memory_order_relaxed) <= 0) {
+        return;
+    }
+    int const held = mTorchHeld.load(std::memory_order_relaxed);
+    if (auto mod = ::ll::mod::NativeMod::current()) {
+        mod->getLogger().info("[StructFix] torch burnout hold ended: {} torch(es) held ({})", held, reason);
+    }
+    if (held > 0 && mTorchSelfPowered.load(std::memory_order_relaxed)) {
+        mTorchEndLevel.store(level, std::memory_order_relaxed);
+        mTorchEndPending.store(true, std::memory_order_relaxed);
+    }
 }
 
 bool SilenceManager::isObserverSilencedAt(::BlockSource const& region, ::BlockPos const& pos) const {
@@ -650,6 +750,14 @@ void SilenceManager::clearObserverMuteOnExit() {
     mObserverLevel.store(nullptr, std::memory_order_relaxed);
     mObserverTicksLeft.store(0, std::memory_order_relaxed);
     mTorchHoldTicksLeft.store(0, std::memory_order_relaxed);
+    mTorchHeld.store(0, std::memory_order_relaxed);
+    mTorchSelfPowered.store(false, std::memory_order_relaxed);
+    mTorchEndPending.store(false, std::memory_order_relaxed);
+    mTorchEndLevel.store(nullptr, std::memory_order_relaxed);
+    {
+        std::lock_guard lock(mMutex);
+        mTorchHolds.clear();
+    }
     mRangeValid.store(false, std::memory_order_relaxed);
     clearFreezeZones();
 }
@@ -667,11 +775,20 @@ void SilenceManager::enterPlacement(
     g_currentZoneId = 0;
     g_placedComparators.clear();
     g_placementLevel = &region.getLevel();
-    // Fixed short hold window for unlit redstone torches (independent of observerTicks);
-    // 40 gt = 2 s covers the full 1.6 s half-pulse range plus circuit-graph lag.
+    // The fallback hold timer opens at placement so the circuit hooks that run right
+    // after placeInWorld can still clamp the freshly loaded torches; it is ended early
+    // as soon as every held torch is classified (no self-powered torch: ends together
+    // with the observer/comparator windows) and stays quiet when nothing was held.
     mTorchHoldTicksLeft.store(40, std::memory_order_relaxed);
     mTorchHeld.store(0, std::memory_order_relaxed);
+    mTorchSelfPowered.store(false, std::memory_order_relaxed);
     mTorchLogBudget = 12;
+    mTorchEndPending.store(false, std::memory_order_relaxed);
+    mTorchEndLevel.store(nullptr, std::memory_order_relaxed);
+    {
+        std::lock_guard lock(mMutex);
+        mTorchHolds.clear();
+    }
 
     if (!filterEnabled()) {
         return;
@@ -1113,9 +1230,23 @@ void SilenceManager::tick(::Level* level) {
             int const held = mTorchHeld.load(std::memory_order_relaxed);
             if (held > 0) {
                 if (auto mod = ::ll::mod::NativeMod::current()) {
-                    mod->getLogger().info("[StructFix] torch burnout hold ended: {} torch(es) held", held);
+                    mod->getLogger().info("[StructFix] torch burnout hold ended: {} torch(es) held (timeout)", held);
+                }
+                if (mTorchSelfPowered.load(std::memory_order_relaxed)) {
+                    mTorchEndLevel.store(level, std::memory_order_relaxed);
+                    mTorchEndPending.store(true, std::memory_order_relaxed);
                 }
             }
+        }
+    }
+    if (mTorchEndPending.exchange(false, std::memory_order_relaxed)) {
+        ::Level* torchLevel = mTorchEndLevel.exchange(nullptr, std::memory_order_relaxed);
+        {
+            std::lock_guard lock(mMutex);
+            mTorchHolds.clear();
+        }
+        if (mTorchHeld.load(std::memory_order_relaxed) > 0 && mTorchSelfPowered.load(std::memory_order_relaxed)) {
+            broadcastLocalized(torchLevel != nullptr ? torchLevel : level, "烧火把保持结束", "Torch burnout hold ended");
         }
     }
 
