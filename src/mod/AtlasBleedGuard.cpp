@@ -77,9 +77,17 @@ bool padContainer(::mce::TextureContainer& container, Status& out) {
     atlas_edge_pad::Image input{w, h, std::vector<uint8_t>(src, src + need)};
 
     atlas_edge_pad::Options opt;
-    opt.tileSize    = 16;
-    opt.maxSpreadPx = 24;
-    opt.mipLevels   = std::min<uint32_t>(levels, 4);
+    opt.tileSize             = 16;
+    opt.maxSpreadPx          = 24;
+    opt.mipLevels            = std::min<uint32_t>(levels, 4);
+    // Vanilla mip behaviour: plain box average of RGBA, no coverage-preserving
+    // alpha and no L3 detail softening. Only the alpha=0 hole tiles are filled
+    // with the nearest visible edge colour (L0), so bilinear/mip sampling never
+    // mixes in uninitialised hole RGB. Keeping vanilla alpha means thin cutouts
+    // (redstone dust/torch/plants) still pop at coarse mips exactly as in the
+    // vanilla game / 0.1.0, both in the world and in the preview.
+    opt.preserveCutoutAlpha  = false;
+    opt.coarseMipDetail      = 0.0f;
     auto const tiles = atlas_edge_pad::detectTiles(input, opt.tileSize, opt.alphaMin);
     if (tiles.empty()) {
         out.lastError = "no valid tiles detected";

@@ -143,17 +143,15 @@
 namespace structfix::max_preview {
 
 // Shared UV inset divisor, read by PistonArmPreview.cpp.
-// Shared UV inset divisor, read by PistonArmPreview.cpp.
 //
-// Three-layer edge-seam fallback (highest effective layer wins, decided per
-// atlas.terrain generation by uvEdgeInsetDiv()):
+// Edge-seam fallback (decided per atlas.terrain generation by uvEdgeInsetDiv()):
 //   L1 AtlasPad (future, padded atlas): inset 0 / float-noise only.
-//   L2 AtlasBleedGuard padded alpha=0 holes + rebuilt mips: span/512 hairline
-//      guard (tightly packed tile borders still need a sub-texel inset).
-//   L3 span-only fallback (AtlasBleedGuard skipped/failed, e.g. a server
-//      resource pack replaces atlas.terrain with a non-16px/other-format
-//      atlas): span/256, the value verified stable in <= 0.1.1 when UV inset
-//      alone was the only edge-seam guard.
+//   L2 AtlasBleedGuard padded alpha=0 holes + vanilla-algorithm rebuilt mips:
+//      span/512, the fixed inset used since 0.1.0 (baseline preview behaviour).
+//   L3 span-only fallback (an observed atlas.terrain upload was skipped by
+//      AtlasBleedGuard, e.g. a server resource pack replaces the atlas with a
+//      non-16px/other-format one): span/256, the conservative value verified
+//      stable in <= 0.1.1 when UV inset alone was the only seam guard.
 // The same divisor is applied proportionally to the standalone 128x32 piston
 // arm sheet so its edge completeness matches adjacent preview blocks.
 [[maybe_unused]] constexpr float kUvEdgeInsetDivAtlasPad = 0.0f;
@@ -8296,20 +8294,20 @@ void restoreF10TileLightAfterArm() {
 int uvAtlasTexW() { return g_atlasTexW > 0 ? g_atlasTexW : 2048; }
 int uvAtlasTexH() { return g_atlasTexH > 0 ? g_atlasTexH : 1024; }
 
-// Three-layer UV edge-seam fallback, recomputed only when AtlasBleedGuard sees
-// a new atlas.terrain upload (generation bump).  L1 AtlasPad is not available
-// yet (no padded-atlas detection), so the choice is L2 hole-fill (span/512)
-// when the latest upload was padded, else L3 span-only (span/256).
+// UV edge-seam fallback, recomputed only when AtlasBleedGuard sees a new
+// atlas.terrain upload (generation bump). L1 AtlasPad is not available yet.
+// With no upload observed (gen == 0) or a padded upload, use the 0.1.0 baseline
+// span/512; L3 span/256 is only used after an explicitly skipped upload.
 float uvEdgeInsetDiv() {
     static std::atomic<uint32_t> s_seenGen{0xFFFFFFFFu};
     static std::atomic<float>    s_div{0.0f};
     uint32_t const gen  = ::structfix::atlas_bleed_guard::generation();
     uint32_t const seen = s_seenGen.load(std::memory_order_acquire);
     if (gen != seen || s_div.load(std::memory_order_relaxed) == 0.0f) {
-        bool const padded = ::structfix::atlas_bleed_guard::lastPadded();
+        bool const skipped = gen != 0 && !::structfix::atlas_bleed_guard::lastPadded();
         // L1 AtlasPad hook point: when a padded atlas is detected in the
         // future, return kUvEdgeInsetDivAtlasPad (0) here.
-        float const div  = padded ? kUvEdgeInsetDivHoleFill : kUvEdgeInsetDivSpanOnly;
+        float const div  = skipped ? kUvEdgeInsetDivSpanOnly : kUvEdgeInsetDivHoleFill;
         float const prev = s_div.exchange(div, std::memory_order_acq_rel);
         s_seenGen.store(gen, std::memory_order_release);
         if (prev != div) {
@@ -8317,7 +8315,7 @@ float uvEdgeInsetDiv() {
                 if (auto mod = ::ll::mod::NativeMod::current()) {
                     mod->getLogger().info(
                         "[StructFix][uv] inset layer -> span/{} (atlas generation {}, AtlasBleedGuard {})",
-                        static_cast<int>(div), gen, padded ? "padded" : "not-padded/span-only fallback");
+                        static_cast<int>(div), gen, skipped ? "not-padded/span-only fallback" : "padded");
                 }
             } catch (...) {
             }
