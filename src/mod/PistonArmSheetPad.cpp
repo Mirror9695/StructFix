@@ -123,6 +123,15 @@ void failLog(char const* what, char const* path, std::atomic<int>& counter) {
     }
 }
 
+// Shared "we registered the padded sheet" flags.  Set only by a successful
+// uploadTexture of our private path inside onVanillaSheetUploaded; cleared on
+// resource-pack reload.  Everything outside this translation unit MUST gate
+// getTexture(paddedPath()) behind paddedReady(): for a never-registered path
+// the engine hands back a placeholder that can pass a naive is-real check
+// (purple-black caching, observed with custom resource packs whose entity
+// sheets bypass our uploadTexture overload entirely).
+std::atomic<bool> g_paddedReady[2]{false, false};
+
 } // namespace
 
 Rect const& sourceRect(int i) { return kSourceRects[i]; }
@@ -218,6 +227,9 @@ void onVanillaSheetUploaded(int texIndex, ::mce::TextureGroup& group, ::mce::Tex
         // Re-enters the uploadTexture hook; the padded path matches no filter
         // there, so this goes straight to the engine upload.
         group.uploadTexture(loc, std::move(paddedBuf));
+        if (texIndex >= 0 && texIndex <= 1) {
+            g_paddedReady[texIndex].store(true, std::memory_order_release);
+        }
         log().info(
             "[StructFix][armSheet] padded {} -> {}x{} (vanilla sheet untouched)",
             paddedPath(texIndex), kSheetW, kSheetH
@@ -227,6 +239,15 @@ void onVanillaSheetUploaded(int texIndex, ::mce::TextureGroup& group, ::mce::Tex
     } catch (...) {
         failLog("unknown exception", paddedPath(texIndex), s_failLog);
     }
+}
+
+bool paddedReady(int texIndex) {
+    if (texIndex < 0 || texIndex > 1) return false;
+    return g_paddedReady[texIndex].load(std::memory_order_acquire);
+}
+
+void resetPaddedReady() {
+    for (auto& f : g_paddedReady) f.store(false, std::memory_order_release);
 }
 
 } // namespace structfix::arm_sheet_pad

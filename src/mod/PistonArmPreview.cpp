@@ -1653,10 +1653,13 @@ bool armResources(
                 // in std::optional instead.
                 std::optional<::mce::TexturePtr> resolved{};
                 int                              mode = -1;
-                // Preferred: StructFix padded sheet (zero-inset sampling). It
-                // is registered by the uploadTexture hook the moment the
-                // vanilla sheet uploads, so before that it is a placeholder.
-                {
+                // Preferred: StructFix padded sheet (zero-inset sampling).
+                // GATED by paddedReady(): only a sheet WE registered counts.
+                // For a never-registered path getTexture() can hand back a
+                // placeholder that passes texturePtrIsReal() (purple-black
+                // caching; observed with custom resource packs whose entity
+                // sheets bypass our uploadTexture overload entirely).
+                if (::structfix::arm_sheet_pad::paddedReady(texIndex)) {
                     ::Core::PathView const pv(::structfix::arm_sheet_pad::paddedPath(texIndex));
                     ::ResourceLocation const loc(pv);
                     ::mce::TexturePtr paddedTex =
@@ -1710,11 +1713,10 @@ bool armResources(
         }
     } else if (g_armCache.sheetMode[texIndex] == 0) {
         // Vanilla fallback active: opportunistically upgrade to the padded
-        // sheet once it appears.  Throttled (the padded texture is registered
-        // synchronously with the vanilla upload, so in practice either it is
-        // already there or its build failed and retrying is pointless).
-        static std::atomic<int> upgradeAttempt{0};
-        if ((upgradeAttempt.fetch_add(1, std::memory_order_relaxed) % 120) == 0) {
+        // sheet.  GATED by paddedReady() -- without the gate the engine's
+        // missing-texture placeholder for our private path passes the naive
+        // is-real check and gets cached as purple-black.
+        if (::structfix::arm_sheet_pad::paddedReady(texIndex)) {
             try {
                 if (auto tg = client.getTextureGroup()) {
                     ::Core::PathView const pv(::structfix::arm_sheet_pad::paddedPath(texIndex));
@@ -1752,6 +1754,10 @@ bool armResources(
 void invalidateArmResourcesLocked() {
     g_armCache.moving = nullptr;
     g_armCache.materialPtr.reset();
+    // Resource reload may drop our registered padded sheets from the texture
+    // group; require a fresh registration (vanilla upload re-fires the hook
+    // for the default pack) before binding the padded path again.
+    ::structfix::arm_sheet_pad::resetPaddedReady();
     for (int i = 0; i < 2; ++i) {
         g_armCache.armTex[i].reset();
         g_armCache.armsResolved[i] = false;

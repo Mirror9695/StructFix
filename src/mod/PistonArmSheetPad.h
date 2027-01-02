@@ -54,4 +54,16 @@ int vanillaIndex(char const* uploadPath);
 // fallback (source rects + span/512 inset).
 void onVanillaSheetUploaded(int texIndex, ::mce::TextureGroup& group, ::mce::TextureContainer const& uploaded);
 
+// True only AFTER this module itself registered the padded sheet for
+// texIndex in the current texture-group generation.  Consumers MUST gate
+// every getTexture(paddedPath()) query behind this: for a never-registered
+// path the engine returns a placeholder that can pass a naive "is real"
+// check (purple-black caching, observed with custom resource packs whose
+// entity sheets bypass our uploadTexture overload entirely).
+bool paddedReady(int texIndex);
+
+// Clears the ready flags (resource-pack reload: the texture group may drop
+// our registered texture; the next vanilla upload re-registers it).
+void resetPaddedReady();
+
 } // namespace structfix::arm_sheet_pad
