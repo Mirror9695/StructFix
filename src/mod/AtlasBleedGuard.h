@@ -7,9 +7,10 @@
 // tile grid, UV coordinates, ImageResource structure and fluid blits are
 // untouched (vanilla mip chain kept). Algorithm lives in AtlasEdgePad.{h,cpp}.
 //
-// Future compatibility: if an external full-game atlas fix rewrites the atlas
-// and global UVs so that no uninitialised holes remain, this guard can yield
-// its hook and preview inset can drop to 0 without changing this module's API.
+// Self-check contract: if the engine or an external full-game atlas fix builds
+// atlas.terrain with TextureAtlas::PaddingMode=0 (engine edge-colour padding),
+// this module observes that mode, yields its upload hook and lets the preview
+// inset drop to 0 without changing this module's API.
 
 #include <cstdint>
 #include <string>
@@ -39,5 +40,9 @@ uint32_t generation();
 // false before the first upload and after any skipped/failed upload -> the
 // caller falls back to the span-only UV inset layer (span/256).
 bool lastPadded();
+// True when atlas.terrain's TextureAtlas was built with PaddingMode=0
+// (engine-supplied padded atlas, e.g. by AtlasPad). Our upload hook yields
+// and the preview UV inset drops to 0 when this is true.
+bool enginePaddedAtlas();
 
 } // namespace structfix::atlas_bleed_guard

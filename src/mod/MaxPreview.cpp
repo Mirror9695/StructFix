@@ -145,8 +145,9 @@ namespace structfix::max_preview {
 // Shared UV inset divisor, read by PistonArmPreview.cpp.
 //
 // Edge-seam fallback (decided per atlas.terrain generation by uvEdgeInsetDiv()):
-//   L1 AtlasPad (future, padded atlas): inset 0 / float-noise only.
-//   L2 AtlasBleedGuard padded alpha=0 holes + vanilla-algorithm rebuilt mips:
+//   L1 engine/AtlasPad padded atlas (TextureAtlas::PaddingMode=0): inset 0;
+//      AtlasBleedGuard observes the mode and yields its upload hook.
+//   L2 AtlasBleedGuard padded L0 holes only (L1+ vanilla mip):
 //      span/512, the fixed inset used since 0.1.0 (baseline preview behaviour).
 //   L3 span-only fallback (an observed atlas.terrain upload was skipped by
 //      AtlasBleedGuard, e.g. a server resource pack replaces the atlas with a
@@ -8294,28 +8295,36 @@ void restoreF10TileLightAfterArm() {
 int uvAtlasTexW() { return g_atlasTexW > 0 ? g_atlasTexW : 2048; }
 int uvAtlasTexH() { return g_atlasTexH > 0 ? g_atlasTexH : 1024; }
 
-// UV edge-seam fallback, recomputed only when AtlasBleedGuard sees a new
-// atlas.terrain upload (generation bump). L1 AtlasPad is not available yet.
-// With no upload observed (gen == 0) or a padded upload, use the 0.1.0 baseline
-// span/512; L3 span/256 is only used after an explicitly skipped upload.
+// UV edge-seam fallback, recomputed when AtlasBleedGuard observes a new
+// atlas.terrain generation or a change in the engine's padding mode.
+// L1: engine/AtlasPad padded atlas (PaddingMode=0) -> inset 0.
+// L2: no padded atlas detected (gen == 0 or L0-padded) -> 0.1.0 baseline span/512.
+// L3: explicitly skipped upload -> conservative span/256.
 float uvEdgeInsetDiv() {
     static std::atomic<uint32_t> s_seenGen{0xFFFFFFFFu};
-    static std::atomic<float>    s_div{0.0f};
-    uint32_t const gen  = ::structfix::atlas_bleed_guard::generation();
-    uint32_t const seen = s_seenGen.load(std::memory_order_acquire);
-    if (gen != seen || s_div.load(std::memory_order_relaxed) == 0.0f) {
+    static std::atomic<bool>     s_seenEnginePadded{false};
+    static std::atomic<float>    s_div{-1.0f};
+    uint32_t const gen          = ::structfix::atlas_bleed_guard::generation();
+    bool const enginePadded     = ::structfix::atlas_bleed_guard::enginePaddedAtlas();
+    uint32_t const seen         = s_seenGen.load(std::memory_order_acquire);
+    bool const seenEnginePadded = s_seenEnginePadded.load(std::memory_order_acquire);
+    if (gen != seen || enginePadded != seenEnginePadded || s_div.load(std::memory_order_relaxed) < 0.0f) {
         bool const skipped = gen != 0 && !::structfix::atlas_bleed_guard::lastPadded();
-        // L1 AtlasPad hook point: when a padded atlas is detected in the
-        // future, return kUvEdgeInsetDivAtlasPad (0) here.
-        float const div  = skipped ? kUvEdgeInsetDivSpanOnly : kUvEdgeInsetDivHoleFill;
-        float const prev = s_div.exchange(div, std::memory_order_acq_rel);
+        float const div    = enginePadded ? kUvEdgeInsetDivAtlasPad
+                           : skipped     ? kUvEdgeInsetDivSpanOnly
+                                         : kUvEdgeInsetDivHoleFill;
+        float const prev   = s_div.exchange(div, std::memory_order_acq_rel);
         s_seenGen.store(gen, std::memory_order_release);
+        s_seenEnginePadded.store(enginePadded, std::memory_order_release);
         if (prev != div) {
             try {
                 if (auto mod = ::ll::mod::NativeMod::current()) {
+                    char const* reason = enginePadded ? "engine padded atlas (hook yielded)"
+                                       : skipped     ? "not-padded/span-only fallback"
+                                                     : "padded";
                     mod->getLogger().info(
                         "[StructFix][uv] inset layer -> span/{} (atlas generation {}, AtlasBleedGuard {})",
-                        static_cast<int>(div), gen, skipped ? "not-padded/span-only fallback" : "padded");
+                        static_cast<int>(div), gen, reason);
                 }
             } catch (...) {
             }

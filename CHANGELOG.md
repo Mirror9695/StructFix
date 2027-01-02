@@ -4,11 +4,12 @@
 
 - 修复不满格水/岩浆上方紧贴不透明完整方块时顶面被错误剔除（#4）：顶面只被正上方同种液体剔除（垂直水柱），不透明方块不再剔除顶面；底面一定贴格、侧面一定贴格，仍按原规则被不透明完整方块剔除
 - `AtlasBleedGuard` 仅对 `atlas.terrain` 的 L0 做 alpha=0 图集空洞沿色填充，L1+ 保持引擎原版 mip 链（不再重建）：世界与预览的薄片类（红石粉/火把/植物）恢复 0.1.0 的原版模糊临界角度与跳变表现，不再在远处被撑成不透明色块或出现明显天蓝色；L0 补色 + `span/512` 双重保险继续堵住近景缝
-- UV 防缝兜底改为动态选档：`AtlasBleedGuard` 为 `atlas.terrain` 记录上传代次与最近一次是否补洞（默认/已补洞 → 沿用 0.1.0 的 `span/512`；L3 观察到上传被跳过或失败 → `span/256`，沿用历史验证值；L1 AtlasPad 预留为 0），切换时日志输出 `[StructFix][uv] inset layer -> span/N`；图集代次变化时刷新图集尺寸缓存与流体 tile UV，兼容多人服务器资源包替换图集
+- 实现与 AtlasPad 的松耦合自检契约：`AtlasBleedGuard` 只读观察 `TextureAtlas::mPaddingMode`，检测到引擎自带沿色 padding 的图集（`PaddingMode=0`，如 AtlasPad 修复模组生效）时让出自己的上传 hook，预览 UV 内缩降为 0；未检测到时完全维持 L0 补色 + `span/512` 兜底。两侧零代码依赖
+- UV 防缝兜底改为动态选档：`AtlasBleedGuard` 为 `atlas.terrain` 记录上传代次与最近一次是否补洞（引擎 padded atlas → 0；默认/已补洞 → 沿用 0.1.0 的 `span/512`；L3 观察到上传被跳过或失败 → `span/256`，沿用历史验证值），切换时日志输出 `[StructFix][uv] inset layer -> span/N`；图集代次变化时刷新图集尺寸缓存与流体 tile UV，兼容多人服务器资源包替换图集
 - F9 抓帧防呆：采样阶段再按 F9 取消本次抓帧（已进入求解/保存阶段则不打断）；窗口失焦或退出全屏自动取消采样；非 F10 全屏预览按 F9 直接忽略并记日志，避免误抓当前界面
 - `rule preview supersample` 回执去掉括号说明，仅保留「截图16x超采样：开/关」；默认配置变更：平滑光照默认开启（`smoothLight=true`），活塞动画默认 4 gt（`pistonDuration=4`）；旧配置（`configVersion < 15`）一次性迁移到新默认
 - 修复在结构编辑器文本框（名称、范围、偏移等）输入时数字 0~6 与 F 会旋转视角并吞掉字符：窗口模式优先读取原版 `StructureEditorScreenController::mTextBoxEditing`，文本编辑中不响应视角热键（F10 全屏预览不受影响）
-- 发布包：`bin/structfix-0.1.3.zip`，SHA-256 `a81404a8bb5ba78fbe0e86c65726a0472b5123fc876b1bae6f7da8452997c19e`
+- 发布包：`bin/structfix-0.1.3.zip`，SHA-256 `82a42ee611da2030fe14cc059ab2fa8be2fa9c92b2bc24ff6e7b8f738e94ff7e`
 
 ## 0.1.2 (2027-01-01)
 
