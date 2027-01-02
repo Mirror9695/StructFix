@@ -3694,7 +3694,26 @@ bool buildInto(
                                 // keeping it stays flush with the structure.
                                 bool const inAabb = q.x >= minX && q.x <= maxX && q.y >= minY && q.y <= maxY
                                     && q.z >= minZ && q.z <= maxZ;
-                                if (inAabb && (cellAt(q).kind == liquidKind || isOpaqueCoverAt(q))) return;
+                                if (inAabb) {
+                                    if (cellAt(q).kind == liquidKind) return;
+                                    if (isOpaqueCoverAt(q)) {
+                                        // A full opaque block above only hides the
+                                        // top face when the liquid surface is
+                                        // actually flush with the cell ceiling (a
+                                        // full cell: falling column / stacked
+                                        // liquid).  A non-full surface (source
+                                        // 8/9, flowing (8-depth)/9) sits BELOW the
+                                        // ceiling, so its top face stays visible
+                                        // under the block and must be kept (issue
+                                        // #4).  Side and bottom faces are still
+                                        // culled against every opaque neighbour.
+                                        bool const fullTop = (s == 3)
+                                            && ((liquidDepth >= 8)
+                                                || (topH[0] >= yb + 1.0f - 1e-4f && topH[1] >= yb + 1.0f - 1e-4f
+                                                    && topH[2] >= yb + 1.0f - 1e-4f && topH[3] >= yb + 1.0f - 1e-4f));
+                                        if (!fullTop) return;
+                                    }
+                                }
                                 // Vanilla texture assignment (verified against
                                 // Bedrock in-game):
                                 //  - top/bottom faces: FLOWING tile when the
