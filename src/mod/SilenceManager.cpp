@@ -2,6 +2,7 @@
 #include "mod/Localization.h"
 #include "mod/MaxPreview.h"
 #include "mod/PistonArmPreview.h"
+#include "mod/preview/ShotCapture.h"
 
 #include <algorithm>
 #include <cctype>
@@ -370,6 +371,7 @@ void SilenceManager::loadConfig(std::string const& path) {
     ::structfix::max_preview::setPreviewEnabled(readJsonBool(content, "previewEnabled", true));
     ::structfix::max_preview::setBboxInF10(readJsonBool(content, "bboxInF10", false));
     ::structfix::max_preview::setResetViewOnExit(readJsonBool(content, "resetViewOnExit", true));
+    ::structfix::max_preview::setShotSupersample(readJsonBool(content, "shotSupersample", false));
     saveConfig();
 }
 
@@ -387,7 +389,7 @@ void SilenceManager::saveConfig() const {
         return;
     }
     out << "{\n"
-        << "  \"configVersion\": 13,\n"
+        << "  \"configVersion\": 14,\n"
         << "  \"enabled\": " << (filterEnabled() ? "true" : "false") << ",\n"
         << "  \"freezeTicks\": " << freezeTicks() << ",\n"
         << "  \"observerTicks\": " << observerTicks() << ",\n"
@@ -400,7 +402,8 @@ void SilenceManager::saveConfig() const {
         << "  \"smoothLight\": " << (::structfix::max_preview::smoothLight() ? "true" : "false") << ",\n"
         << "  \"previewEnabled\": " << (::structfix::max_preview::previewEnabled() ? "true" : "false") << ",\n"
         << "  \"bboxInF10\": " << (::structfix::max_preview::bboxInF10() ? "true" : "false") << ",\n"
-        << "  \"resetViewOnExit\": " << (::structfix::max_preview::resetViewOnExit() ? "true" : "false") << "\n"
+        << "  \"resetViewOnExit\": " << (::structfix::max_preview::resetViewOnExit() ? "true" : "false") << ",\n"
+        << "  \"shotSupersample\": " << (::structfix::max_preview::shotSupersample() ? "true" : "false") << "\n"
         << "}\n";
 }
 

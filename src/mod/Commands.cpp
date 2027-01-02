@@ -3,6 +3,7 @@
 #include "mod/SilenceManager.h"
 #include "mod/MaxPreview.h"
 #include "mod/PistonArmPreview.h"
+#include "mod/preview/ShotCapture.h"
 
 #include <fmt/format.h>
 
@@ -139,7 +140,7 @@ void printStatus(::CommandOrigin const& origin, ::CommandOutput& output) {
     reply(origin, output, fmt::format(
                 "结构加载修复：{} | 残留水清理：{} | 结构生成拦截：{} | 侦测器静默窗口：{} gt | 比较器冻结窗口：{} gt\n"
                 "侦测器屏蔽：{} | 屏蔽默认范围：{} | 发送反馈：{}\n"
-                "自写预览：{} | F10 边界盒：{} | 退出重置视角：{} | 活塞动画时长：{} gt | 平滑光照：{}",
+                "自写预览：{} | F10 边界盒：{} | 退出重置视角：{} | 活塞动画时长：{} gt | 平滑光照：{} | 截图16x超采样：{}",
                 onOffZh(sm.filterEnabled()),
                 onOffZh(sm.waterlogEnabled()),
                 onOffZh(sm.constructsBlocked()),
@@ -152,12 +153,13 @@ void printStatus(::CommandOrigin const& origin, ::CommandOutput& output) {
                 onOffZh(::structfix::max_preview::bboxInF10()),
                 onOffZh(::structfix::max_preview::resetViewOnExit()),
                 ::structfix::max_preview::pistonAnimDuration(),
-                onOffZh(::structfix::max_preview::smoothLight())
+                onOffZh(::structfix::max_preview::smoothLight()),
+                onOffZh(::structfix::max_preview::shotSupersample())
             ),
             fmt::format(
                 "Structure fixes: {} | Water cleanup: {} | Spawn blocking: {} | Observer ticks: {} gt | Comparator ticks: {} gt\n"
                 "Observer mute: {} | Mute scope: {} | Send feedback: {}\n"
-                "Self-drawn preview: {} | F10 bbox: {} | Reset view on exit: {} | Piston duration: {} gt | Smooth lighting: {}",
+                "Self-drawn preview: {} | F10 bbox: {} | Reset view on exit: {} | Piston duration: {} gt | Smooth lighting: {} | Shot 16x supersample: {}",
                 onOffEn(sm.filterEnabled()),
                 onOffEn(sm.waterlogEnabled()),
                 onOffEn(sm.constructsBlocked()),
@@ -170,7 +172,8 @@ void printStatus(::CommandOrigin const& origin, ::CommandOutput& output) {
                 onOffEn(::structfix::max_preview::bboxInF10()),
                 onOffEn(::structfix::max_preview::resetViewOnExit()),
                 ::structfix::max_preview::pistonAnimDuration(),
-                onOffEn(::structfix::max_preview::smoothLight())
+                onOffEn(::structfix::max_preview::smoothLight()),
+                onOffEn(::structfix::max_preview::shotSupersample())
             ));
 }
 
@@ -303,6 +306,21 @@ void registerCommand() {
             ::structfix::max_preview::setSmoothLight(false);
             ::structfix::SilenceManager::getInstance().saveConfig();
             reply(origin, output, "平滑光照：关", "Smooth lighting: false");
+        }
+    );
+    // F9 screenshot 16x RGSS jitter supersampling (off = fast two-frame matting).
+    cmd.overload().text("rule").text("preview").text("supersample").text("true").execute(
+        [](::CommandOrigin const& origin, ::CommandOutput& output) {
+            ::structfix::max_preview::setShotSupersample(true);
+            ::structfix::SilenceManager::getInstance().saveConfig();
+            reply(origin, output, "截图16x超采样：开（F9 采 16x RGSS）", "Shot 16x supersample: true");
+        }
+    );
+    cmd.overload().text("rule").text("preview").text("supersample").text("false").execute(
+        [](::CommandOrigin const& origin, ::CommandOutput& output) {
+            ::structfix::max_preview::setShotSupersample(false);
+            ::structfix::SilenceManager::getInstance().saveConfig();
+            reply(origin, output, "截图16x超采样：关（F9 单采样差分）", "Shot 16x supersample: false");
         }
     );
 }

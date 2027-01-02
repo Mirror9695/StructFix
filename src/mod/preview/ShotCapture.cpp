@@ -100,6 +100,54 @@ std::atomic<unsigned long long> g_phaseEnterMs{0};       // v0.5.3-v5: when the 
 std::atomic<unsigned long long> g_phaseEnterSeq{0};      // v0.5.3-v8: frameSeq at phase entry
 std::atomic<unsigned long long> g_lastCapturedSeq{0};
 
+// F9 capture geometry and jitter grid.
+//
+// Active (default-tested, ruled "more stable than tiled" by the user):
+//   kShotTileGrid = 1 -> normal zoom and model centre, no stitching or seams;
+//   kShotMaxSubSamples = 16 uniform sub-physical-pixel offsets on a 4x4 grid
+//   over [-3/8,+3/8] (MaxPreview divides by guiScale to get UI-pixel units).
+//   g_shotSubSamples is latched at F9: 1 when shotSupersample() is off (fast
+//   two-frame matting), 16 when on (16x coverage AA).
+//
+// Tiled 2x alternative (fully implemented, verified once on 2027-01-02; kept
+// because it additionally halves UV screen derivatives -> one lower mip level
+// at grazing angles).  To switch to it:
+//   1. set kShotTileGrid = 2 (drawOverlayImpl then multiplies F10 zoom by 2 and
+//      shifts the model centre across a 2x2 quadrant grid);
+//   2. in requestShot(), latch 4 samples per tile and select the 4-point RGSS
+//      rotated grid (+1/8,+3/8) (+3/8,-1/8) (-1/8,-3/8) (-3/8,+1/8);
+//   3. set kShotExportFullRes = true to keep the 2x canvas, or false to
+//      box-filter it back to backbuffer resolution.
+//   Two hard-won red lines for tiled mode:
+//     - model centre shift MUST be ((grid-1)*0.5 - ix)*w, ((grid-1)*0.5 - iy)*h.
+//       (grid*0.5 - ix)*w over-shifts by half a viewport and tears the PNG.
+//     - kSampleGapFrames MUST stay >= 6, otherwise a tile switch reads the
+//       previous shift's presented frame and the black/white alpha washes out.
+constexpr int   kShotMaxSubSamples = 16;
+constexpr int   kShotTileGrid      = 1;
+constexpr int   kShotTileCount     = kShotTileGrid * kShotTileGrid;
+constexpr float kShotRgss[kShotMaxSubSamples][2] = {
+    {-0.375f, -0.375f}, {-0.125f, -0.375f}, { 0.125f, -0.375f}, { 0.375f, -0.375f},
+    {-0.375f, -0.125f}, {-0.125f, -0.125f}, { 0.125f, -0.125f}, { 0.375f, -0.125f},
+    {-0.375f,  0.125f}, {-0.125f,  0.125f}, { 0.125f,  0.125f}, { 0.375f,  0.125f},
+    {-0.375f,  0.375f}, {-0.125f,  0.375f}, { 0.125f,  0.375f}, { 0.375f,  0.375f},
+};
+// High-resolution output switch for tiled mode: false = box-filter the stitched
+// canvas back to backbuffer size, true = write the (grid*w, grid*h) canvas.
+constexpr bool  kShotExportFullRes = false;
+std::atomic<bool> g_shotSupersample{false};   // config "shotSupersample", default off
+std::atomic<int>  g_shotSubSamples{1};        // latched per F9 shot: 1 or 16
+inline int shotSubSampleCount() { return g_shotSubSamples.load(std::memory_order_acquire); }
+inline int shotTotalSamples()   { return kShotTileCount * shotSubSampleCount(); }
+std::atomic<int>                g_activeSample{0}; // 0..shotTotalSamples()-1
+std::atomic<unsigned long long> g_nextSampleSeq{0}; // gate between sub-sample readbacks
+// D3D12 flip-model swapchains use 3 backbuffers plus 1-2 frames in flight.
+// In tiled mode a shift changes the whole view (unlike sub-pixel-only jitter),
+// so a 2-frame gap could read back a frame rendered with the PREVIOUS shift;
+// black/white frames then disagree and the solved alpha washes out.  Waiting 6
+// rendered frames after each sample switch keeps readback in sync.
+constexpr unsigned long long    kSampleGapFrames = 6;
+
 // v0.5.3-v8: the hold is a *minimum* settle gate, not a fixed wait.  We require
 // both a short wall-clock floor and several drawn F10 frames of this backdrop
 // so the D3D12 flip-model pipeline (3 backbuffers, 1-2 frames in flight) cannot
@@ -108,11 +156,11 @@ std::atomic<unsigned long long> g_lastCapturedSeq{0};
 // shorter than the old conservative 300 ms.
 constexpr unsigned long long kBlackHoldMs        = 120;
 constexpr unsigned long long kWhiteHoldMs        = 80;
-constexpr unsigned long long kBlackSettleFrames  = 6;
-constexpr unsigned long long kWhiteSettleFrames  = 4; // pipeline already warm from black phase
+constexpr unsigned long long kBlackSettleFrames  = 8;
+constexpr unsigned long long kWhiteSettleFrames  = 8;
 constexpr unsigned long long kFadeOutMs          = 420; // pure white 80ms + fade 420ms = 0.5s
 constexpr unsigned long long kPhaseRetryMs       = 1800;
-constexpr unsigned long long kShotTimeoutMs      = 8000;
+constexpr unsigned long long kShotTimeoutMs      = 45000; // up to 32 readbacks x 6-frame gate + settle
 
 std::mutex         g_captureMutex; // serialises Present-side capture and buffers
 
@@ -130,16 +178,35 @@ struct RawFrame {
     std::vector<uint8_t> bytes;
 };
 
-// v0.5.3-v4 diagnostics: cheap sampled FNV hash to compare the two raw frames.
-unsigned long long frameHash(RawFrame const& f) {
-    unsigned long long h = 1469598103934665603ull;
-    for (size_t i = 0; i < f.bytes.size(); i += 61u) {
-        h ^= f.bytes[i];
-        h *= 1099511628211ull;
+// Per-phase float RGB accumulation (w*h*3 working space) over the latched RGSS
+// samples.  Averaging happens in float, before the black/white difference
+// solve, so 8-bit backbuffer quantisation does not compound across samples.
+struct ShotAccum {
+    int                  w     = 0;
+    int                  h     = 0;
+    DXGI_FORMAT          fmt   = DXGI_FORMAT_UNKNOWN;
+    int                  count = 0;
+    std::vector<float>   rgb;
+};
+// One float RGB average per tile and backdrop.  The worker thread solves alpha
+// per tile, stitches the tile grid canvas and downsamples if needed.
+struct TilePair {
+    ShotAccum black;
+    ShotAccum white;
+};
+TilePair  g_tiles[kShotTileCount];
+ShotAccum g_accum; // current tile / current backdrop accumulation
+int       g_tileIndex = 0; // guarded by g_captureMutex
+void clearShotAccums() {
+    for (auto& t : g_tiles) {
+        t.black = ShotAccum{};
+        t.white = ShotAccum{};
     }
-    return h;
+    g_accum     = ShotAccum{};
+    g_tileIndex = 0;
+    g_activeSample.store(0, std::memory_order_release);
+    g_nextSampleSeq.store(0, std::memory_order_release);
 }
-RawFrame g_blackRaw; // phase 1 frame waiting for the phase 2 frame
 
 // ---------------------------------------------------------------------------
 // D3D12 device / direct queue learned from PreviewHooks.cpp
@@ -505,11 +572,14 @@ bool readbackFrame(void* swapChainPtr, RawFrame& out, std::string& err) {
 }
 
 // Decode a raw readback frame to working-space float RGB (w*h*3).
-void decodeRaw(RawFrame const& f, std::vector<float>& outRgb) {
+// accumulate=true adds into an existing outRgb of the same size (used for the
+// RGSS sub-sample average so the 8-bit readbacks are never averaged in byte space).
+void decodeRaw(RawFrame const& f, std::vector<float>& outRgb, bool accumulate = false) {
     int const         w   = f.w;
     int const         h   = f.h;
     DXGI_FORMAT const fmt = f.fmt;
-    outRgb.assign(static_cast<size_t>(w) * static_cast<size_t>(h) * 3u, 0.0f);
+    size_t const      n   = static_cast<size_t>(w) * static_cast<size_t>(h) * 3u;
+    if (!accumulate || outRgb.size() != n) outRgb.assign(n, 0.0f);
     float*         dstF  = outRgb.data();
     uint8_t const* bytes = f.bytes.data();
     bool const     linearize = srgbFormat(fmt);
@@ -517,6 +587,10 @@ void decodeRaw(RawFrame const& f, std::vector<float>& outRgb) {
     if (linearize) {
         for (int i = 0; i < 256; ++i) srgbLut[i] = srgbToLinear(static_cast<float>(i) / 255.0f);
     }
+    auto put = [&](float& slot, float v) {
+        if (accumulate) slot += v;
+        else slot = v;
+    };
     for (int y = 0; y < h; ++y) {
         uint8_t const* row  = bytes + static_cast<size_t>(y) * static_cast<size_t>(f.rowPitch);
         float*         orow = dstF + static_cast<size_t>(y) * static_cast<size_t>(w) * 3u;
@@ -526,13 +600,13 @@ void decodeRaw(RawFrame const& f, std::vector<float>& outRgb) {
             for (int x = 0; x < w; ++x) {
                 uint8_t const r = row[x * 4 + 0], g = row[x * 4 + 1], b = row[x * 4 + 2];
                 if (linearize) {
-                    orow[x * 3 + 0] = srgbLut[r];
-                    orow[x * 3 + 1] = srgbLut[g];
-                    orow[x * 3 + 2] = srgbLut[b];
+                    put(orow[x * 3 + 0], srgbLut[r]);
+                    put(orow[x * 3 + 1], srgbLut[g]);
+                    put(orow[x * 3 + 2], srgbLut[b]);
                 } else {
-                    orow[x * 3 + 0] = static_cast<float>(r) / 255.0f;
-                    orow[x * 3 + 1] = static_cast<float>(g) / 255.0f;
-                    orow[x * 3 + 2] = static_cast<float>(b) / 255.0f;
+                    put(orow[x * 3 + 0], static_cast<float>(r) / 255.0f);
+                    put(orow[x * 3 + 1], static_cast<float>(g) / 255.0f);
+                    put(orow[x * 3 + 2], static_cast<float>(b) / 255.0f);
                 }
             }
             break;
@@ -541,13 +615,13 @@ void decodeRaw(RawFrame const& f, std::vector<float>& outRgb) {
             for (int x = 0; x < w; ++x) {
                 uint8_t const b = row[x * 4 + 0], g = row[x * 4 + 1], r = row[x * 4 + 2];
                 if (linearize) {
-                    orow[x * 3 + 0] = srgbLut[r];
-                    orow[x * 3 + 1] = srgbLut[g];
-                    orow[x * 3 + 2] = srgbLut[b];
+                    put(orow[x * 3 + 0], srgbLut[r]);
+                    put(orow[x * 3 + 1], srgbLut[g]);
+                    put(orow[x * 3 + 2], srgbLut[b]);
                 } else {
-                    orow[x * 3 + 0] = static_cast<float>(r) / 255.0f;
-                    orow[x * 3 + 1] = static_cast<float>(g) / 255.0f;
-                    orow[x * 3 + 2] = static_cast<float>(b) / 255.0f;
+                    put(orow[x * 3 + 0], static_cast<float>(r) / 255.0f);
+                    put(orow[x * 3 + 1], static_cast<float>(g) / 255.0f);
+                    put(orow[x * 3 + 2], static_cast<float>(b) / 255.0f);
                 }
             }
             break;
@@ -555,33 +629,45 @@ void decodeRaw(RawFrame const& f, std::vector<float>& outRgb) {
             for (int x = 0; x < w; ++x) {
                 uint32_t v = 0;
                 std::memcpy(&v, row + x * 4, 4);
-                orow[x * 3 + 0] = static_cast<float>(v & 0x3FFu) / 1023.0f;
-                orow[x * 3 + 1] = static_cast<float>((v >> 10) & 0x3FFu) / 1023.0f;
-                orow[x * 3 + 2] = static_cast<float>((v >> 20) & 0x3FFu) / 1023.0f;
+                put(orow[x * 3 + 0], static_cast<float>(v & 0x3FFu) / 1023.0f);
+                put(orow[x * 3 + 1], static_cast<float>((v >> 10) & 0x3FFu) / 1023.0f);
+                put(orow[x * 3 + 2], static_cast<float>((v >> 20) & 0x3FFu) / 1023.0f);
             }
             break;
         case DXGI_FORMAT_R16G16B16A16_FLOAT:
             for (int x = 0; x < w; ++x) {
                 uint16_t hv[4] = {};
                 std::memcpy(hv, row + x * 8, 8);
-                orow[x * 3 + 0] = halfToFloat(hv[0]);
-                orow[x * 3 + 1] = halfToFloat(hv[1]);
-                orow[x * 3 + 2] = halfToFloat(hv[2]);
+                put(orow[x * 3 + 0], halfToFloat(hv[0]));
+                put(orow[x * 3 + 1], halfToFloat(hv[1]));
+                put(orow[x * 3 + 2], halfToFloat(hv[2]));
             }
             break;
         case DXGI_FORMAT_R16G16B16A16_UNORM:
             for (int x = 0; x < w; ++x) {
                 uint16_t hv[4] = {};
                 std::memcpy(hv, row + x * 8, 8);
-                orow[x * 3 + 0] = static_cast<float>(hv[0]) / 65535.0f;
-                orow[x * 3 + 1] = static_cast<float>(hv[1]) / 65535.0f;
-                orow[x * 3 + 2] = static_cast<float>(hv[2]) / 65535.0f;
+                put(orow[x * 3 + 0], static_cast<float>(hv[0]) / 65535.0f);
+                put(orow[x * 3 + 1], static_cast<float>(hv[1]) / 65535.0f);
+                put(orow[x * 3 + 2], static_cast<float>(hv[2]) / 65535.0f);
             }
             break;
         default:
             break;
         }
     }
+}
+
+void accumulateSample(RawFrame const& f, ShotAccum& acc) {
+    if (acc.count == 0) {
+        acc.w   = f.w;
+        acc.h   = f.h;
+        acc.fmt = f.fmt;
+        decodeRaw(f, acc.rgb, false);
+    } else {
+        decodeRaw(f, acc.rgb, true);
+    }
+    ++acc.count;
 }
 
 // ---------------------------------------------------------------------------
@@ -723,73 +809,172 @@ bool saveShotPng(
 }
 
 // ---------------------------------------------------------------------------
-// Present-side capture (runs on the render thread inside Present)
+// Worker-thread PNG matting
 // ---------------------------------------------------------------------------
-// Worker thread: decode both frames, solve straight alpha, write the PNG.
-void solveAndSave(RawFrame black, RawFrame white) {
+// Solve straight-alpha RGBA for one tile from its averaged black/white frames.
+void solveTile(
+    TilePair const&      pair,
+    std::vector<uint8_t>& rgba,
+    bool                 encodeSrgb,
+    unsigned long long&  covered,
+    unsigned long long&  diffPix
+) {
+    ShotAccum const& black = pair.black;
+    ShotAccum const& white = pair.white;
+    int const        w     = white.w;
+    int const        h     = white.h;
+    size_t const     pixels = static_cast<size_t>(w) * static_cast<size_t>(h);
+    float const      invB  = 1.0f / static_cast<float>((std::max)(1, black.count));
+    float const      invW  = 1.0f / static_cast<float>((std::max)(1, white.count));
+    rgba.assign(pixels * 4u, 0);
+    float const* cbPtr = black.rgb.data();
+    float const* cwPtr = white.rgb.data();
+    for (size_t i = 0; i < pixels; ++i) {
+        float const br = cbPtr[i * 3 + 0] * invB, bg = cbPtr[i * 3 + 1] * invB, bb = cbPtr[i * 3 + 2] * invB;
+        float const wr = cwPtr[i * 3 + 0] * invW, wg = cwPtr[i * 3 + 1] * invW, wb = cwPtr[i * 3 + 2] * invW;
+        if (std::abs(wr - br) + std::abs(wg - bg) + std::abs(wb - bb) > (3.0f / 255.0f)) ++diffPix;
+        float a = 1.0f - ((wr - br) + (wg - bg) + (wb - bb)) / 3.0f;
+        a = std::clamp(a, 0.0f, 1.0f);
+        if (a < (1.0f / 512.0f)) continue; // background: leave (0,0,0,0)
+        auto solve = [&](float cblack) -> uint8_t {
+            float c = std::clamp(cblack / a, 0.0f, 1.0f);
+            if (encodeSrgb) c = linearToSrgb(c);
+            return static_cast<uint8_t>(std::lround(std::clamp(c, 0.0f, 1.0f) * 255.0f));
+        };
+        uint8_t* o = rgba.data() + i * 4u;
+        o[0]       = solve(br);
+        o[1]       = solve(bg);
+        o[2]       = solve(bb);
+        o[3]       = static_cast<uint8_t>(std::lround(a * 255.0f));
+        if (o[3] != 0) ++covered;
+    }
+}
+
+// Worker thread: solve each tile, stitch the (grid*w, grid*h) canvas,
+// premultiplied-alpha box-filter back to backbuffer resolution when
+// kShotExportFullRes is false, crop to content, write the PNG.
+void solveAndSave(std::vector<TilePair> tiles) {
     try {
-        std::vector<float> cb, cw;
-        decodeRaw(black, cb);
-        decodeRaw(white, cw);
-        int const             w          = white.w;
-        int const             h          = white.h;
-        DXGI_FORMAT const     fmt        = white.fmt;
+        if (static_cast<int>(tiles.size()) != kShotTileCount) {
+            shotLog("failed: incomplete tile set");
+            return;
+        }
+        int const w = tiles[0].white.w;
+        int const h = tiles[0].white.h;
+        DXGI_FORMAT const fmt = tiles[0].white.fmt;
+        for (int t = 0; t < kShotTileCount; ++t) {
+            if (tiles[t].black.w != w || tiles[t].white.w != w
+                || tiles[t].black.h != h || tiles[t].white.h != h) {
+                shotLog("failed: tile size mismatch");
+                return;
+            }
+        }
         bool const            encodeSrgb = outputNeedsSrgbEncode(fmt);
-        size_t const          pixels     = static_cast<size_t>(w) * static_cast<size_t>(h);
-        std::vector<uint8_t>  rgba(pixels * 4u, 0);
-        unsigned long long    covered = 0;
-        unsigned long long    diffPix = 0;
-        float const*          cbPtr   = cb.data();
-        float const*          cwPtr   = cw.data();
-        for (size_t i = 0; i < pixels; ++i) {
-            float const br = cbPtr[i * 3 + 0], bg = cbPtr[i * 3 + 1], bb = cbPtr[i * 3 + 2];
-            float const wr = cwPtr[i * 3 + 0], wg = cwPtr[i * 3 + 1], wb = cwPtr[i * 3 + 2];
-            if (std::abs(wr - br) + std::abs(wg - bg) + std::abs(wb - bb) > (3.0f / 255.0f)) ++diffPix;
-            float a = 1.0f - ((wr - br) + (wg - bg) + (wb - bb)) / 3.0f;
-            a = std::clamp(a, 0.0f, 1.0f);
-            if (a < (1.0f / 512.0f)) continue; // background: leave (0,0,0,0)
-            auto solve = [&](float cblack) -> uint8_t {
-                float c = std::clamp(cblack / a, 0.0f, 1.0f);
-                if (encodeSrgb) c = linearToSrgb(c);
-                return static_cast<uint8_t>(std::lround(std::clamp(c, 0.0f, 1.0f) * 255.0f));
-            };
-            uint8_t* o = rgba.data() + i * 4u;
-            o[0]       = solve(br);
-            o[1]       = solve(bg);
-            o[2]       = solve(bb);
-            o[3]       = static_cast<uint8_t>(std::lround(a * 255.0f));
-            if (o[3] != 0) ++covered;
+        unsigned long long    covered = 0, diffPix = 0;
+        int const             canvasW = w * kShotTileGrid;
+        int const             canvasH = h * kShotTileGrid;
+        std::vector<uint8_t>  canvas(static_cast<size_t>(canvasW) * canvasH * 4u, 0);
+
+        // Solve and place each quadrant.  Release the heavy float buffers as
+        // soon as a tile is solved to keep peak memory bounded.
+        for (int t = 0; t < kShotTileCount; ++t) {
+            std::vector<uint8_t> tileRgba;
+            solveTile(tiles[t], tileRgba, encodeSrgb, covered, diffPix);
+            tiles[t].black = ShotAccum{};
+            tiles[t].white = ShotAccum{};
+            int const ix = t % kShotTileGrid;
+            int const iy = t / kShotTileGrid;
+            for (int y = 0; y < h; ++y) {
+                std::memcpy(
+                    canvas.data() + (static_cast<size_t>(iy * h + y) * canvasW + ix * w) * 4u,
+                    tileRgba.data() + static_cast<size_t>(y) * w * 4u,
+                    static_cast<size_t>(w) * 4u
+                );
+            }
         }
 
-        // v0.5.3-v5 alpha probe: inspect the raw backbuffer alpha channel of
-        // both frames (for 8-bit RGBA/BGRA formats).  If the model region
-        // already carries alpha < 255 while the backdrop is 255, the UI PSO
-        // writes alpha and a single-frame transparent clear (plan B) works.
-        if (black.fmt == DXGI_FORMAT_B8G8R8A8_UNORM || black.fmt == DXGI_FORMAT_R8G8B8A8_UNORM
-            || white.fmt == DXGI_FORMAT_B8G8R8A8_UNORM || white.fmt == DXGI_FORMAT_R8G8B8A8_UNORM) {
-            auto alphaProbe = [](RawFrame const& f) -> std::string {
-                if (f.bytes.size() < 4u || f.rowPitch == 0) return "empty";
-                unsigned long long nonOpaque = 0, sampled = 0, minA = 255, maxA = 0;
-                for (size_t y = 0; y < static_cast<size_t>(f.h); y += 17u) {
-                    uint8_t const* row = f.bytes.data() + y * static_cast<size_t>(f.rowPitch);
-                    for (size_t x = 0; x < static_cast<size_t>(f.w); x += 17u) {
-                        uint8_t const a = row[x * 4u + 3u];
-                        ++sampled;
-                        if (a < 255) ++nonOpaque;
-                        minA = (std::min)(static_cast<unsigned long long>(a), minA);
-                        maxA = (std::max)(static_cast<unsigned long long>(a), maxA);
+        // Downsample the stitched canvas to backbuffer size with a
+        // (grid x grid) premultiplied-alpha box filter.  Averaging in
+        // premultiplied space keeps transparent pixels from bleeding
+        // black/white fringes into antialiased edges.
+        std::vector<uint8_t> rgba;
+        int                  finalW = canvasW, finalH = canvasH;
+        if (!kShotExportFullRes) {
+            finalW = w;
+            finalH = h;
+            rgba.assign(static_cast<size_t>(w) * h * 4u, 0);
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    float A = 0.0f, PR = 0.0f, PG = 0.0f, PB = 0.0f;
+                    for (int dy = 0; dy < kShotTileGrid; ++dy) {
+                        for (int dx = 0; dx < kShotTileGrid; ++dx) {
+                            uint8_t const* s = canvas.data() +
+                                (static_cast<size_t>(y * kShotTileGrid + dy) * canvasW + x * kShotTileGrid + dx) * 4u;
+                            float const a = static_cast<float>(s[3]) / 255.0f;
+                            A  += a;
+                            PR += (static_cast<float>(s[0]) / 255.0f) * a;
+                            PG += (static_cast<float>(s[1]) / 255.0f) * a;
+                            PB += (static_cast<float>(s[2]) / 255.0f) * a;
+                        }
                     }
+                    float const k = 1.0f / static_cast<float>(kShotTileGrid * kShotTileGrid);
+                    A *= k;
+                    if (A < (1.0f / 512.0f)) continue;
+                    uint8_t* o = rgba.data() + (static_cast<size_t>(y) * w + x) * 4u;
+                    auto toByte = [](float v) -> uint8_t {
+                        return static_cast<uint8_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f));
+                    };
+                    o[0] = toByte(PR * k / A);
+                    o[1] = toByte(PG * k / A);
+                    o[2] = toByte(PB * k / A);
+                    o[3] = toByte(A);
                 }
-                return fmt::format("min={} max={} nonOpaque={}/{}", minA, maxA, nonOpaque, sampled);
-            };
-            shotLog(fmt::format("alpha probe black: {}; white: {}", alphaProbe(black), alphaProbe(white)));
+            }
+        } else {
+            rgba = std::move(canvas);
         }
+
+        // Crop to the tight content bbox with a small transparent margin so the
+        // PNG is directly usable as an asset without manual trimming.
+        int minX = finalW, minY = finalH, maxX = -1, maxY = -1;
+        for (int y = 0; y < finalH; ++y) {
+            for (int x = 0; x < finalW; ++x) {
+                if (rgba[(static_cast<size_t>(y) * finalW + x) * 4u + 3u] != 0) {
+                    minX = (std::min)(minX, x);
+                    minY = (std::min)(minY, y);
+                    maxX = (std::max)(maxX, x);
+                    maxY = (std::max)(maxY, y);
+                }
+            }
+        }
+        std::vector<uint8_t> cropped;
+        int                  outW = finalW, outH = finalH;
+        if (maxX >= 0) {
+            constexpr int pad = 2;
+            minX = (std::max)(0, minX - pad);
+            minY = (std::max)(0, minY - pad);
+            maxX = (std::min)(finalW - 1, maxX + pad);
+            maxY = (std::min)(finalH - 1, maxY + pad);
+            outW = maxX - minX + 1;
+            outH = maxY - minY + 1;
+            if (outW != finalW || outH != finalH) {
+                cropped.resize(static_cast<size_t>(outW) * outH * 4u);
+                for (int y = 0; y < outH; ++y) {
+                    std::memcpy(
+                        cropped.data() + static_cast<size_t>(y) * outW * 4u,
+                        rgba.data() + (static_cast<size_t>(y + minY) * finalW + minX) * 4u,
+                        static_cast<size_t>(outW) * 4u
+                    );
+                }
+            }
+        }
+        std::vector<uint8_t> const& outRgba = cropped.empty() ? rgba : cropped;
 
         std::string outPath;
         std::string saveErr;
         bool        saved = false;
         try {
-            saved = saveShotPng(w, h, rgba, outPath, saveErr);
+            saved = saveShotPng(outW, outH, outRgba, outPath, saveErr);
         } catch (std::exception const& e) {
             saveErr = e.what();
         } catch (...) {
@@ -799,11 +984,14 @@ void solveAndSave(RawFrame black, RawFrame white) {
             shotLog(fmt::format("failed: save png: {}", saveErr));
             return;
         }
+        size_t const srcPixels = static_cast<size_t>(w) * h;
         shotLog(fmt::format(
-            "saved: {} ({}x{} fmt={}, coverage {:.1f}%, diffPix={} of {})",
-            outPath, w, h, static_cast<int>(fmt),
-            pixels ? 100.0 * static_cast<double>(covered) / static_cast<double>(pixels) : 0.0,
-            diffPix, pixels
+            "saved: {} ({}x{} from {}x{} canvas, {}x{} tile, crop x={}..{} y={}..{}, RGSS {}x{}={}x, fmt={}, coverage {:.1f}%, diffPix={} of {})",
+            outPath, outW, outH, finalW, finalH, w, h, minX, maxX, minY, maxY,
+            kShotTileCount, shotSubSampleCount(), kShotTileCount * shotSubSampleCount(),
+            static_cast<int>(fmt),
+            srcPixels ? 100.0 * static_cast<double>(covered) / static_cast<double>(srcPixels * kShotTileCount) : 0.0,
+            diffPix, srcPixels * kShotTileCount
         ));
     } catch (std::exception const& e) {
         shotLog(fmt::format("failed: worker exception: {}", e.what()));
@@ -832,14 +1020,46 @@ std::string cornerSample(RawFrame const& f) {
 // for a pure black or pure white backdrop).
 bool cornerMatches(RawFrame const& f, int phase) {
     if (f.w <= 16 || f.h <= 16 || f.rowPitch == 0) return false;
-    size_t const off = static_cast<size_t>(8) * f.rowPitch + static_cast<size_t>(8) * 4u;
-    if (off + 4u > f.bytes.size()) return false;
-    uint8_t const* p = f.bytes.data() + off;
-    int const brightest = (std::max)(static_cast<int>(p[0]),
-                           (std::max)(static_cast<int>(p[1]), static_cast<int>(p[2])));
-    int const darkest   = (std::min)(static_cast<int>(p[0]),
-                           (std::min)(static_cast<int>(p[1]), static_cast<int>(p[2])));
-    return phase == 1 ? brightest <= 12 : darkest >= 240;
+    // With 2x tiled capture one corner can be covered by the enlarged model;
+    // accept if ANY corner shows the expected pure backdrop.
+    int const xs[4] = {8, f.w - 9, 8, f.w - 9};
+    int const ys[4] = {8, 8, f.h - 9, f.h - 9};
+    for (int c = 0; c < 4; ++c) {
+        size_t const off = static_cast<size_t>(ys[c]) * f.rowPitch + static_cast<size_t>(xs[c]) * 4u;
+        if (off + 4u > f.bytes.size()) continue;
+        uint8_t const* p = f.bytes.data() + off;
+        int const brightest = (std::max)(static_cast<int>(p[0]),
+                               (std::max)(static_cast<int>(p[1]), static_cast<int>(p[2])));
+        int const darkest   = (std::min)(static_cast<int>(p[0]),
+                               (std::min)(static_cast<int>(p[1]), static_cast<int>(p[2])));
+        if (phase == 1 ? brightest <= 12 : darkest >= 240) return true;
+    }
+    return false;
+}
+
+// Cheap diagnostic: bounding box of non-backdrop pixels (sampled every 4 px).
+// Comparing bboxes across tiles/backdrops immediately reveals a stale-frame
+// readback (e.g. phase 2 capturing a frame rendered with the previous shift).
+std::string contentBBox(RawFrame const& f, int phase) {
+    if (f.w <= 16 || f.h <= 16 || f.rowPitch == 0) return "<none>";
+    int minX = f.w, minY = f.h, maxX = -1, maxY = -1;
+    for (int y = 0; y < f.h; y += 4) {
+        uint8_t const* row = f.bytes.data() + static_cast<size_t>(y) * f.rowPitch;
+        for (int x = 0; x < f.w; x += 4) {
+            uint8_t const* p = row + static_cast<size_t>(x) * 4u;
+            int const brightest = (std::max)(static_cast<int>(p[0]),
+                                   (std::max)(static_cast<int>(p[1]), static_cast<int>(p[2])));
+            int const darkest   = (std::min)(static_cast<int>(p[0]),
+                                   (std::min)(static_cast<int>(p[1]), static_cast<int>(p[2])));
+            bool const isModel = phase == 1 ? brightest > 20 : darkest < 235;
+            if (!isModel) continue;
+            minX = (std::min)(minX, x);
+            minY = (std::min)(minY, y);
+            maxX = (std::max)(maxX, x);
+            maxY = (std::max)(maxY, y);
+        }
+    }
+    return maxX >= 0 ? fmt::format("{},{},{},{}", minX, minY, maxX, maxY) : "<empty>";
 }
 
 void handleShotPresent(void* swapChain) {
@@ -858,18 +1078,21 @@ void handleShotPresent(void* swapChain) {
     unsigned long long const settleFrames =
         g_frameSeq.load(std::memory_order_acquire) - g_phaseEnterSeq.load(std::memory_order_relaxed);
     unsigned long long const needFrames = phase == 1 ? kBlackSettleFrames : kWhiteSettleFrames;
-    // Wait for the backdrop to settle: several full frames with this phase
-    // plus a short wall-clock floor before probing.  This removes 1-2 frame
-    // pipeline lag without a conservative fixed 300 ms wait.
-    if (elapsed < holdMs || settleFrames < needFrames) return;
+    int const doneTotal = (phase == 1 ? 0 : shotTotalSamples())
+        + g_tileIndex * shotSubSampleCount() + g_accum.count;
+    // Settle gate only before the very first readback of the shot.  Between
+    // sub-samples and tiles, g_nextSampleSeq gives the new view kSampleGapFrames
+    // to reach the presented backbuffer.
+    if (doneTotal == 0 && (elapsed < holdMs || settleFrames < needFrames)) return;
     unsigned long long const seq = g_frameSeq.load(std::memory_order_acquire);
-    if (seq == g_lastCapturedSeq.load(std::memory_order_relaxed)) return; // this frame already probed
+    if (seq == g_lastCapturedSeq.load(std::memory_order_relaxed)) return;
+    if (seq < g_nextSampleSeq.load(std::memory_order_relaxed)) return;
     int const bph = g_frameBackdropPhase.load(std::memory_order_acquire);
     if (bph != phase) return; // newest frame was not drawn with our backdrop yet
     if (nowMs - g_startMs.load(std::memory_order_relaxed) > kShotTimeoutMs) {
         g_phase.store(0, std::memory_order_release);
-        g_blackRaw = RawFrame{};
-        shotLog(fmt::format("failed: timeout (phase {})", phase));
+        clearShotAccums();
+        shotLog(fmt::format("failed: timeout (phase {}, {}/{} samples)", phase, doneTotal, 2 * shotTotalSamples()));
         return;
     }
 
@@ -886,7 +1109,7 @@ void handleShotPresent(void* swapChain) {
     g_lastCapturedSeq.store(seq, std::memory_order_relaxed);
     if (!ok) {
         g_phase.store(0, std::memory_order_release);
-        g_blackRaw = RawFrame{};
+        clearShotAccums();
         shotLog(fmt::format("failed: readback (phase {}): {}", phase, err));
         return;
     }
@@ -896,57 +1119,82 @@ void handleShotPresent(void* swapChain) {
     }
 
     bool const good = cornerMatches(frame, phase);
-    shotLog(fmt::format(
-        "phase {} probe (after {}ms, {} frames): {}x{} fmt={} bb={} qi3={} hash={:016x} corner=({}) {}",
-        phase, elapsed, settleFrames, frame.w, frame.h, static_cast<int>(frame.fmt), frame.bbIndex, frame.qi3Ok,
-        frameHash(frame), cornerSample(frame), good ? "OK" : "MISMATCH, retrying"
-    ));
     if (!good) {
-        if (elapsed < holdMs + kPhaseRetryMs) return; // keep holding this backdrop
+        shotLog(fmt::format(
+            "phase {} tile {}/{} sample {}/{} MISMATCH (corner=({}))",
+            phase, g_tileIndex + 1, kShotTileCount, g_accum.count + 1, shotSubSampleCount(), cornerSample(frame)
+        ));
+        if (elapsed < holdMs + kPhaseRetryMs) return; // retry same view
         g_phase.store(0, std::memory_order_release);
-        g_blackRaw = RawFrame{};
+        clearShotAccums();
         shotLog(fmt::format("failed: phase {} backdrop never appeared (corner=({}))", phase, cornerSample(frame)));
         return;
     }
+    if (g_accum.count > 0 && (frame.w != g_accum.w || frame.h != g_accum.h || frame.fmt != g_accum.fmt)) {
+        g_phase.store(0, std::memory_order_release);
+        clearShotAccums();
+        shotLog(fmt::format(
+            "failed: sample geometry/format changed mid-shot ({}x{} fmt={} vs {}x{} fmt={})",
+            g_accum.w, g_accum.h, static_cast<int>(g_accum.fmt), frame.w, frame.h, static_cast<int>(frame.fmt)
+        ));
+        return;
+    }
 
+    std::string const bbox = contentBBox(frame, phase);
+    accumulateSample(frame, g_accum);
+    if (g_accum.count < shotSubSampleCount()) {
+        g_activeSample.store(g_tileIndex * shotSubSampleCount() + g_accum.count, std::memory_order_release);
+        g_nextSampleSeq.store(seq + kSampleGapFrames, std::memory_order_release);
+        return;
+    }
+
+    // This tile's RGSS samples are complete.
+    ShotAccum& slot = phase == 1 ? g_tiles[g_tileIndex].black : g_tiles[g_tileIndex].white;
+    slot            = std::move(g_accum);
+    g_accum         = ShotAccum{};
+    shotLog(fmt::format(
+        "phase {} tile {}/{} ({}x{} fmt={}) {}/{} RGSS samples ok; total {}/{}; last bbox=({})",
+        phase, g_tileIndex + 1, kShotTileCount, slot.w, slot.h, static_cast<int>(slot.fmt),
+        slot.count, shotSubSampleCount(), doneTotal + 1, 2 * shotTotalSamples(), bbox
+    ));
+    ++g_tileIndex;
+    if (g_tileIndex < kShotTileCount) {
+        g_activeSample.store(g_tileIndex * shotSubSampleCount(), std::memory_order_release);
+        g_nextSampleSeq.store(seq + kSampleGapFrames, std::memory_order_release);
+        return;
+    }
+
+    // All tiles complete for this backdrop.
     if (phase == 1) {
         shotLog(fmt::format(
-            "frame 1/2 (black backdrop) ok: {}x{} fmt={} rowPitch={} corner=({}); holding white ~{}ms as feedback",
-            frame.w, frame.h, static_cast<int>(frame.fmt), frame.rowPitch, cornerSample(frame), kWhiteHoldMs
+            "phase 1 (black backdrop) {}/{} samples ok; switching to white ~{}ms as feedback",
+            shotTotalSamples(), shotTotalSamples(), kWhiteHoldMs
         ));
-        g_blackRaw      = std::move(frame);
+        g_tileIndex = 0;
         g_phaseEnterMs.store(nowMsShot(), std::memory_order_release);
         g_phaseEnterSeq.store(g_frameSeq.load(std::memory_order_acquire), std::memory_order_release);
+        g_activeSample.store(0, std::memory_order_release);
+        g_nextSampleSeq.store(0, std::memory_order_release);
         g_lastCapturedSeq.store(0, std::memory_order_relaxed);
         g_phase.store(2, std::memory_order_release);
         return;
     }
 
-    // phase == 2 (white backdrop)
-    RawFrame black = std::move(g_blackRaw);
-    g_blackRaw     = RawFrame{};
-    if (frame.w != black.w || frame.h != black.h || frame.fmt != black.fmt
-        || frame.bytes.size() != black.bytes.size()) {
-        g_phase.store(0, std::memory_order_release);
-        shotLog(fmt::format(
-            "failed: black/white frames mismatch ({}x{} fmt={} vs {}x{} fmt={})",
-            black.w, black.h, static_cast<int>(black.fmt), frame.w, frame.h, static_cast<int>(frame.fmt)
-        ));
-        return;
-    }
-    // v0.5.3-v6: enter the smooth white->black fade-out phase; PNG solving and
-    // WIC encoding run on a worker thread so the render thread stays smooth.
+    // phase == 2 (white backdrop): all tiles x all RGSS samples on both backdrops.
+    std::vector<TilePair> tiles(kShotTileCount);
+    for (int t = 0; t < kShotTileCount; ++t) tiles[t] = std::move(g_tiles[t]);
+    clearShotAccums();
     g_phaseEnterMs.store(nowMsShot(), std::memory_order_release);
     g_phase.store(3, std::memory_order_release);
     shotLog(fmt::format(
-        "frame 2/2 (white backdrop) ok: {}x{} fmt={} corner=({}); fading back to black over {}ms, solving+saving on worker thread",
-        frame.w, frame.h, static_cast<int>(frame.fmt), cornerSample(frame), kFadeOutMs
+        "phase 2 (white backdrop) {}/{} samples ok; fading back to black over {}ms, solving+saving on worker thread",
+        2 * shotTotalSamples(), 2 * shotTotalSamples(), kFadeOutMs
     ));
-    // v0.5.3-v2: decode + matting + WIC PNG write (~160 ms) must NOT run on the
-    // render thread: blocking Present that long made the UI heartbeat miss the
+    // v0.5.3-v2: decode + matting + WIC PNG write must NOT run on the render
+    // thread: blocking Present that long made the UI heartbeat miss the
     // editor-gone debounce and close F10 (the "F9 exits the preview" bug).
-    std::thread([black = std::move(black), frame = std::move(frame)]() mutable {
-        solveAndSave(std::move(black), std::move(frame));
+    std::thread([tiles = std::move(tiles)]() mutable {
+        solveAndSave(std::move(tiles));
     }).detach();
 }
 
@@ -1269,6 +1517,28 @@ void shotTrace(std::string const& msg) { shotLog(msg); }
 
 bool shotActive() { return g_phase.load(std::memory_order_acquire) != 0; }
 
+bool shotSupersample() { return g_shotSupersample.load(std::memory_order_acquire); }
+
+void setShotSupersample(bool on) {
+    bool const prev = g_shotSupersample.exchange(on, std::memory_order_acq_rel);
+    if (prev != on) {
+        shotLog(fmt::format("supersample switch: {}", on ? "on (16x RGSS)" : "off (single sample)"));
+    }
+}
+
+int shotTileGrid() { return kShotTileGrid; }
+
+ShotRenderState shotRenderState() {
+    int const p = g_phase.load(std::memory_order_acquire);
+    if (p != 1 && p != 2) return {-1, 0.0f, 0.0f};
+    int const n = shotSubSampleCount();
+    int const i = g_activeSample.load(std::memory_order_acquire);
+    if (i < 0 || i >= kShotTileCount * n) return {-1, 0.0f, 0.0f};
+    int const sub = i % n;
+    // n == 1: no sub-pixel jitter, plain two-frame difference matting.
+    return {i / n, n == 1 ? 0.0f : kShotRgss[sub][0], n == 1 ? 0.0f : kShotRgss[sub][1]};
+}
+
 bool shotResizeActive() {
     return nowMsShot() < g_resizeCooldownUntilMs.load(std::memory_order_acquire);
 }
@@ -1299,7 +1569,15 @@ void requestShot() {
     g_phaseEnterMs.store(t, std::memory_order_release);
     g_phaseEnterSeq.store(g_frameSeq.load(std::memory_order_acquire), std::memory_order_release);
     g_lastCapturedSeq.store(0, std::memory_order_relaxed);
-    shotLog("requested (F9): holding black/white backdrops, then fading back to black");
+    // Latch the sample count for this shot so toggling the rule mid-capture
+    // cannot desync black/white pairs or overrun the kShotRgss table.
+    g_shotSubSamples.store(shotSupersample() ? kShotMaxSubSamples : 1, std::memory_order_release);
+    clearShotAccums();
+    shotLog(fmt::format(
+        "requested (F9): {}x{} tiles x {} RGSS = {}x {} on black/white backdrops, then fading back to black",
+        kShotTileGrid, kShotTileGrid, shotSubSampleCount(), shotTotalSamples(),
+        shotSupersample() ? "supersampling" : "single-sample matting"
+    ));
 }
 
 void noteShotFrameRendered(int phase) {
@@ -1309,7 +1587,10 @@ void noteShotFrameRendered(int phase) {
 
 void cancelShot(char const* reason) {
     int const p = g_phase.exchange(0, std::memory_order_acq_rel);
-    if (p != 0) shotLog(fmt::format("cancelled (phase {}): {}", p, reason ? reason : ""));
+    if (p != 0) {
+        clearShotAccums();
+        shotLog(fmt::format("cancelled (phase {}): {}", p, reason ? reason : ""));
+    }
 }
 
 void tickShot() {
@@ -1327,7 +1608,10 @@ void tickShot() {
     }
     if (now - g_startMs.load(std::memory_order_relaxed) > kShotTimeoutMs) {
         int const p = g_phase.exchange(0, std::memory_order_acq_rel);
-        if (p != 0) shotLog(fmt::format("cancelled (phase {}): timeout", p));
+        if (p != 0) {
+            clearShotAccums();
+            shotLog(fmt::format("cancelled (phase {}): timeout", p));
+        }
     }
 }
 

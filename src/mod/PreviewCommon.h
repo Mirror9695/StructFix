@@ -53,6 +53,7 @@ inline bool diagLogOnce(bool& done) {
 struct PreviewConfig {
     std::optional<float> pistonDuration;
     std::optional<bool>  smoothLight;
+    std::optional<bool>  shotSupersample;
 };
 
 // One JSON parse of config.json for the hot-reloaded preview keys.
@@ -70,6 +71,13 @@ inline PreviewConfig readPreviewConfig(std::string const& content) {
             out.smoothLight = it->get<bool>();
         } else if (it->is_number_integer()) {
             out.smoothLight = (it->get<long long>() != 0);
+        }
+    }
+    if (auto it = j.find("shotSupersample"); it != j.end()) {
+        if (it->is_boolean()) {
+            out.shotSupersample = it->get<bool>();
+        } else if (it->is_number_integer()) {
+            out.shotSupersample = (it->get<long long>() != 0);
         }
     }
     return out;

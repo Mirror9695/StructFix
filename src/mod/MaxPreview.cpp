@@ -2192,6 +2192,10 @@ void observePistonsBeforeBuild(::BlockSource& region) {
                         if (cfg.smoothLight && *cfg.smoothLight != ::structfix::max_preview::smoothLight()) {
                             ::structfix::max_preview::setSmoothLight(*cfg.smoothLight);
                         }
+                        if (cfg.shotSupersample
+                            && *cfg.shotSupersample != ::structfix::max_preview::shotSupersample()) {
+                            ::structfix::max_preview::setShotSupersample(*cfg.shotSupersample);
+                        }
                     }
                 }
             } catch (...) {}
@@ -6457,10 +6461,15 @@ void drawOverlayImpl(
         } catch (...) {
             haveTick = false;
         }
-        if (haveTick) {
-            ::structfix::max_preview::pistonVisualClockSample(tickCounter, alpha);
-        } else {
-            ::structfix::max_preview::pistonVisualClockSample(-1, alpha);
+        // Freeze the piston visual clock for the entire F9 capture window:
+        // the 4 RGSS sub-samples x 2 backdrops must see the exact same pose,
+        // otherwise any moving piston blurs across the averaged frames.
+        if (!::structfix::max_preview::shotActive()) {
+            if (haveTick) {
+                ::structfix::max_preview::pistonVisualClockSample(tickCounter, alpha);
+            } else {
+                ::structfix::max_preview::pistonVisualClockSample(-1, alpha);
+            }
         }
     }
     ::structfix::max_preview::tickShot();
@@ -6562,8 +6571,12 @@ void drawOverlayImpl(
     // v10: the small window (useFrozenSnapshot == false: window slot / AfterUi
     // pass) keeps the fixed initial zoom (1.0) — a zoom done in F10 must not
     // follow back into the window (the model would overflow the window rect).
-    // F10 full-screen (useFrozenSnapshot == true) uses the live g_zoom (wheel).
-    float const zoom  = useFrozenSnapshot ? g_zoom.load() : 1.0f;
+    // F10 full-screen (useFrozenSnapshot == true) uses the live g_zoom (wheel);
+    // multiplied by the shot tile grid factor during F9 capture (grid=1 today).
+    float const zoom  = useFrozenSnapshot
+        ? g_zoom.load() * ((shotP == 1 || shotP == 2)
+            ? static_cast<float>(::structfix::max_preview::shotTileGrid()) : 1.0f)
+        : 1.0f;
 
     // Quantised camera key.  Geometry (quad streams + quadCenters/activeQuads)
     // is camera independent, so a camera move only needs the sort/upload path;
@@ -7036,7 +7049,7 @@ void drawOverlayImpl(
     }
 
     Eye const   e     = eyeDir(yaw, pitch);
-    float const scale = fitScale(built.size, w, h) * std::max(zoom, 0.05f);
+    float scale = fitScale(built.size, w, h) * std::max(zoom, 0.05f);
     auto const  r     = projectPoint(e, yaw, 1, 0, 0);
     auto const  u     = projectPoint(e, yaw, 0, 1, 0);
     auto const  f     = projectPoint(e, yaw, 0, 0, 1);
@@ -7074,11 +7087,59 @@ void drawOverlayImpl(
         ? (kDepthUnitNdc * baseW / stepZ)
         : 0.0f;
 
+    // Physical-pixel alignment (anti-crispness / edge shimmer): UI coordinates
+    // are logical pixels scaled by the live GUI scale, so a fractional model
+    // centre or per-block scale lands on half physical pixels and smears
+    // straight block edges across two pixel columns (and makes axis-aligned
+    // edges shimmer while zooming/dragging).  Snap both the model centre and
+    // the per-block scale onto the physical pixel grid; 1 physical pixel per
+    // block is the smallest representable step.  This is exact for the 1-6
+    // axis views and removes sub-pixel jitter for free angles without changing
+    // the projection or the vanilla look.
+    float guiScale = 1.0f;
+    try {
+        float const s = client.getGuiScale();
+        if (std::isfinite(s) && s >= 1.0f) guiScale = s;
+    } catch (...) {
+    }
+    float const pxStep   = 1.0f / guiScale;
+    float const rawScale = scale;
+    scale                = std::max(pxStep, std::round(scale / pxStep) * pxStep);
+    float const cx = std::round((x0 + w / 2.0f) * guiScale) / guiScale;
+    float const cy = std::round((y0 + h / 2.0f) * guiScale) / guiScale;
+
+    // F9 optional 16x RGSS jitter supersampling (shotSupersample, default off):
+    // during capture each black/white frame shifts the model centre by a
+    // sub-physical-pixel offset so averaging the readbacks yields coverage AA.
+    // The general tiled-canvas formula is kept here for the 2x tiled variant:
+    // a (grid*w, grid*h) canvas places the model centre at (grid*w/2,grid*h/2),
+    // so quadrant (ix,iy) shifts by ((grid-1)/2 - ix)*w, ((grid-1)/2 - iy)*h
+    // relative to the viewport centre.  With grid=1 (current) shift is 0 and
+    // only the jitter offset applies.  Note: never use (grid/2 - ix)*w, which
+    // over-shifts by half a viewport and tears the stitched image.
+    float shiftX = 0.0f, shiftY = 0.0f, jx = 0.0f, jy = 0.0f;
+    if (useFrozenSnapshot && (shotP == 1 || shotP == 2)) {
+        ::structfix::max_preview::ShotRenderState const st = ::structfix::max_preview::shotRenderState();
+        if (st.tileIndex >= 0) {
+            int const grid = ::structfix::max_preview::shotTileGrid();
+            int const ix   = st.tileIndex % grid;
+            int const iy   = st.tileIndex / grid;
+            shiftX = ((grid - 1) * 0.5f - static_cast<float>(ix)) * w;
+            shiftY = ((grid - 1) * 0.5f - static_cast<float>(iy)) * h;
+            jx     = st.jitterX / guiScale;
+            jy     = st.jitterY / guiScale;
+        }
+    }
+
     glm::mat4 model{1.0f};
     model[0] = {scale * r.right, scale * r.down, -depth * r.toward, 0.0f};
     model[1] = {scale * u.right, scale * u.down, -depth * u.toward, 0.0f};
     model[2] = {scale * f.right, scale * f.down, -depth * f.toward, 0.0f};
-    model[3] = {x0 + w / 2.0f, y0 + h / 2.0f, middle, 1.0f};
+    model[3] = {cx + shiftX + jx, cy + shiftY + jy, middle, 1.0f};
+    static std::atomic<int> alignLogged{0};
+    if (verboseLogging() && ::structfix::preview::diagLogCapped(alignLogged, 4))
+        logLine(fmt::format("pixel align: guiScale={:.3f} scale {:.4f}->{:.4f} centre ({:.3f},{:.3f})",
+                            guiScale, rawScale, scale, cx, cy));
 
     g_f10Model           = model;
     g_modelBuildScale    = scale;
