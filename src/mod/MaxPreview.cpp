@@ -8164,6 +8164,11 @@ void initialize() {
                     // and only while the structure editor screen (with the
                     // self-drawn preview) is on screen.
                     if (!g_editorScreenActive.load(std::memory_order_relaxed)) return;
+                    if (event.keyCode() == kShotKeyCode) {
+                        event.cancel();
+                        logLine("F9 ignored: capture is available only in F10 full-screen preview");
+                        return;
+                    }
                     if (handleViewHotkey(event.keyCode())) event.cancel();
                     return;
                 }
@@ -8180,7 +8185,11 @@ void initialize() {
                 }
                 if (event.keyCode() == kShotKeyCode) {
                     event.cancel();
-                    if (!::structfix::max_preview::shotActive()) {
+                    if (::structfix::max_preview::shotActive()) {
+                        // F9 again while sampling: cancel the in-flight shot
+                        // (phase 3 fade-out/save is left to finish).
+                        ::structfix::max_preview::requestCancelShot();
+                    } else {
                         // F9 capture freezes onMouse for its ~0.5s; a left-button
                         // release that arrives during the capture would be
                         // dropped by onMouse's shotActive() early-return and
@@ -8204,7 +8213,7 @@ void initialize() {
             } catch (...) {
             }
         });
-        logLine("key listener registered: ESC exits F10 fullscreen preview; F9 saves transparent PNG");
+        logLine("key listener registered: ESC exits F10 fullscreen preview; F9 saves transparent PNG (F9 again cancels sampling; ignored outside F10)");
     } catch (...) {
         logLine("failed to register ESC listener");
     }

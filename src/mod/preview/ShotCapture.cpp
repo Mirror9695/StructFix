@@ -93,6 +93,7 @@ std::string pathToUtf8(std::filesystem::path const& p) {
 // State shared with MaxPreview.cpp (polled per frame, lock-free)
 // ---------------------------------------------------------------------------
 std::atomic<int>                g_phase{0};              // 0 idle, 1 black hold, 2 white hold, 3 fade-out
+std::atomic<bool>               g_userCancel{false};     // user pressed F9 again: cancel on next tickShot
 std::atomic<unsigned long long> g_frameSeq{0};           // bumped for every drawn shot-backdrop frame
 std::atomic<int>                g_frameBackdropPhase{0}; // backdrop phase of the newest drawn frame
 std::atomic<unsigned long long> g_startMs{0};
@@ -1255,6 +1256,13 @@ LRESULT CALLBACK gameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     if (msg == WM_ENTERSIZEMOVE || msg == WM_SIZE || msg == WM_EXITSIZEMOVE
         || msg == WM_WINDOWPOSCHANGING || msg == WM_CANCELMODE) {
         noteWindowResizeMsg("WNDPROC");
+    } else if (msg == WM_KILLFOCUS || (msg == WM_ACTIVATE && LOWORD(wParam) == WA_INACTIVE)) {
+        // Losing focus / alt-tab / minimize mid-capture: the game may stop
+        // presenting, so abort instead of waiting for the timeout.  Only an
+        // in-flight black/white sampling phase is cancelled; the fade-out /
+        // worker save (phase 3) is left alone.
+        int const p = g_phase.load(std::memory_order_acquire);
+        if (p == 1 || p == 2) cancelShot("window lost focus");
     }
     WNDPROC orig = nullptr;
     {
@@ -1569,6 +1577,7 @@ void requestShot() {
     g_phaseEnterMs.store(t, std::memory_order_release);
     g_phaseEnterSeq.store(g_frameSeq.load(std::memory_order_acquire), std::memory_order_release);
     g_lastCapturedSeq.store(0, std::memory_order_relaxed);
+    g_userCancel.store(false, std::memory_order_release);
     // Latch the sample count for this shot so toggling the rule mid-capture
     // cannot desync black/white pairs or overrun the kShotRgss table.
     g_shotSubSamples.store(shotSupersample() ? kShotMaxSubSamples : 1, std::memory_order_release);
@@ -1578,6 +1587,16 @@ void requestShot() {
         kShotTileGrid, kShotTileGrid, shotSubSampleCount(), shotTotalSamples(),
         shotSupersample() ? "supersampling" : "single-sample matting"
     ));
+}
+
+void requestCancelShot() {
+    int const p = g_phase.load(std::memory_order_acquire);
+    if (p == 1 || p == 2) {
+        g_userCancel.store(true, std::memory_order_release);
+        shotLog(fmt::format("cancel requested (F9 during phase {})", p));
+    } else if (p == 3) {
+        shotLog("cancel ignored: capture already solved, saving");
+    }
 }
 
 void noteShotFrameRendered(int phase) {
@@ -1594,8 +1613,13 @@ void cancelShot(char const* reason) {
 }
 
 void tickShot() {
+    bool const userCancel = g_userCancel.exchange(false, std::memory_order_acq_rel);
     int const phase = g_phase.load(std::memory_order_acquire);
     if (phase == 0) return;
+    if (userCancel && (phase == 1 || phase == 2)) {
+        cancelShot("user cancel (F9)");
+        return;
+    }
     unsigned long long const now = nowMsShot();
     if (phase == 3) {
         if (now - g_phaseEnterMs.load(std::memory_order_relaxed) >= kFadeOutMs) {

@@ -40,6 +40,7 @@ int            shotTileGrid();        // 1 = no tiled zoom; 2 = tested 2x tile a
 ShotRenderState shotRenderState();    // tile index + sub-pixel jitter for current draw frame
 bool shotResizeActive();           // true during swapchain resize / short settle cooldown
 void requestShot();                // F9: idle -> phase 1
+void requestCancelShot();          // F9 during an active capture: cancel next frame
 void noteShotFrameRendered(int phase); // called by drawOverlayImpl after the backdrop draw
 void shotTrace(std::string const& msg); // diagnostics into [StructFix][shot] (always logged)
 void cancelShot(char const* reason);
