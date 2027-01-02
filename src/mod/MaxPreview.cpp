@@ -3696,23 +3696,19 @@ bool buildInto(
                                     && q.z >= minZ && q.z <= maxZ;
                                 if (inAabb) {
                                     if (cellAt(q).kind == liquidKind) return;
-                                    if (isOpaqueCoverAt(q)) {
-                                        // A full opaque block above only hides the
-                                        // top face when the liquid surface is
-                                        // actually flush with the cell ceiling (a
-                                        // full cell: falling column / stacked
-                                        // liquid).  A non-full surface (source
-                                        // 8/9, flowing (8-depth)/9) sits BELOW the
-                                        // ceiling, so its top face stays visible
-                                        // under the block and must be kept (issue
-                                        // #4).  Side and bottom faces are still
-                                        // culled against every opaque neighbour.
-                                        bool const fullTop = (s == 3)
-                                            && ((liquidDepth >= 8)
-                                                || (topH[0] >= yb + 1.0f - 1e-4f && topH[1] >= yb + 1.0f - 1e-4f
-                                                    && topH[2] >= yb + 1.0f - 1e-4f && topH[3] >= yb + 1.0f - 1e-4f));
-                                        if (!fullTop) return;
-                                    }
+                                    // Only the TOP face can be non-full (source
+                                    // 8/9, flowing (8-depth)/9 sits below the
+                                    // cell ceiling).  Side and bottom faces are
+                                    // always flush with the cell boundary
+                                    // (bottom face is the full cell floor), so
+                                    // an opaque full block in that direction
+                                    // fully hides them and still culls them.
+                                    // The top face is culled ONLY by same liquid
+                                    // directly above (vertical column); an
+                                    // opaque block above never culls it, so
+                                    // non-full liquid keeps its top face (issue
+                                    // #4) regardless of neighbouring heights.
+                                    if (s != 3 && isOpaqueCoverAt(q)) return;
                                 }
                                 // Vanilla texture assignment (verified against
                                 // Bedrock in-game):
