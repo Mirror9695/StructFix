@@ -6,7 +6,8 @@
 - UV 防缝兜底改为三层动态选档：`AtlasBleedGuard` 为 `atlas.terrain` 记录上传代次与最近一次是否补洞（L2 已补洞/重建 mip → `span/512`；L3 被跳过或失败 → `span/256`，沿用历史验证值；L1 AtlasPad 预留为 0），切换时日志输出 `[StructFix][uv] inset layer -> span/N`；图集代次变化时刷新图集尺寸缓存与流体 tile UV，兼容多人服务器资源包替换图集
 - F9 抓帧防呆：采样阶段再按 F9 取消本次抓帧（已进入求解/保存阶段则不打断）；窗口失焦或退出全屏自动取消采样；非 F10 全屏预览按 F9 直接忽略并记日志，避免误抓当前界面
 - `rule preview supersample` 回执去掉括号说明，仅保留「截图16x超采样：开/关」；默认配置变更：平滑光照默认开启（`smoothLight=true`），活塞动画默认 4 gt（`pistonDuration=4`）；旧配置（`configVersion < 15`）一次性迁移到新默认
-- 发布包：`bin/structfix-0.1.3.zip`，SHA-256 `75f777b9968e330aaa32cd1ddaae580c6a7e7d5c16dd3367e87720aab5808b14`
+- 修复在结构编辑器文本框（名称、范围、偏移等）输入时数字 0~6 与 F 会旋转视角并吞掉字符：窗口模式优先读取原版 `StructureEditorScreenController::mTextBoxEditing`，文本编辑中不响应视角热键（F10 全屏预览不受影响）
+- 发布包：`bin/structfix-0.1.3.zip`，SHA-256 `432ea710689f3cf9d359ebac4db207506b4ebfcaab990cc9d50d965cde228ebf`
 
 ## 0.1.2 (2027-01-01)
 

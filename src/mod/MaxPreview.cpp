@@ -1625,6 +1625,28 @@ void flipViewFace() {
 bool textEditHasFocus() {
     ::ScreenView* view = g_currentScreenView;
     if (!view) return false;
+    // F10 full-screen overlay: the editor's text boxes are hidden behind the
+    // overlay, so the keyboard always drives the 3D view.
+    if (g_open.load(std::memory_order_relaxed)) return false;
+    // Primary signal: vanilla StructureEditorScreenController sets
+    // mTextBoxEditing while any of its text boxes (name / size / offset / ...)
+    // owns the keyboard.  The FocusManager name heuristic below misses them.
+    try {
+        void* const ctrl = view->mController.get();
+        if (ctrl && ctrl == g_lcController.load(std::memory_order_relaxed)) {
+            bool const editing = static_cast<::StructureEditorScreenController*>(ctrl)->mTextBoxEditing;
+            static std::atomic<int> sEditLog{0};
+            static bool             sWasEditing = false;
+            if (editing != sWasEditing) {
+                sWasEditing = editing;
+                if (::structfix::preview::diagLogCapped(sEditLog, 32)) {
+                    logLine(fmt::format("[ViewHotkey] textBoxEditing={}", editing ? 1 : 0));
+                }
+            }
+            if (editing) return true;
+        }
+    } catch (...) {
+    }
     try {
         auto focused = view->mFocusManager->mFocusedControl.lock();
         if (!focused) return false;
