@@ -2,7 +2,7 @@
 
 面向 **Minecraft Bedrock 1.26.60.05 + LeviLamina 26.60.14（Windows x64）** 的纯客户端模组：修复结构方块加载问题，并在结构方块界面与 F10 全屏预览中提供自绘预览渲染（平滑活塞臂 / 移动方块、平滑光照 AO、8³ 区块 quad 缓存）。
 
-- 版本：`0.1.2`（`VERSION` 为唯一版本权威）
+- 版本：`0.1.3`（`VERSION` 为唯一版本权威）
 - 原作者：**Mirror9695**（游戏 ID）· <https://github.com/Mirror9695>
 - 许可：**AGPL-3.0**，详见 `LICENSE`。分发修改版必须继续使用 AGPL-3.0 并提供对应源代码；请保留版权声明并标注修改。
 - 与 OptiPiston 的适配说明见 [`ADAPTATION.md`](ADAPTATION.md)。
