@@ -43,10 +43,13 @@ bool isRgba8(::mce::TextureFormat fmt) {
     return fmt == ::mce::TextureFormat::R8g8b8a8Unorm || fmt == ::mce::TextureFormat::R8g8b8a8UnormSrgb;
 }
 
-// Replace the CPU mip buffers of an atlas.terrain upload with edge-bled ones.
-// The tile grid and UV coordinates are untouched: only alpha=0 holes between
-// tiles receive the nearest visible edge colour, and all mips are rebuilt from
-// the padded L0 so bilinear/mip sampling never mixes in uninitialised hole RGB.
+// Replace only L0 of an atlas.terrain upload with an edge-bled copy.
+// The tile grid, UV coordinates and all higher mip levels (L1+) are untouched:
+// L1+ stay byte-identical to the engine's vanilla mip chain, so thin cutouts
+// (redstone dust/torch/plants) keep their vanilla grazing-angle LOD cliff.
+// Only alpha=0 hole tiles in L0 receive the nearest visible edge colour, so
+// L0 bilinear sampling never mixes in uninitialised hole RGB; combined with
+// the span/512 UV inset this closes the close-up seams.
 bool padContainer(::mce::TextureContainer& container, Status& out) {
     auto const& storage = container.mStorage;
     if (!storage || storage->getSize() == 0) {
@@ -79,15 +82,12 @@ bool padContainer(::mce::TextureContainer& container, Status& out) {
     atlas_edge_pad::Options opt;
     opt.tileSize             = 16;
     opt.maxSpreadPx          = 24;
-    opt.mipLevels            = std::min<uint32_t>(levels, 4);
-    // Vanilla mip behaviour: plain box average of RGBA, no coverage-preserving
-    // alpha and no L3 detail softening. Only the alpha=0 hole tiles are filled
-    // with the nearest visible edge colour (L0), so bilinear/mip sampling never
-    // mixes in uninitialised hole RGB. Keeping vanilla alpha means thin cutouts
-    // (redstone dust/torch/plants) still pop at coarse mips exactly as in the
-    // vanilla game / 0.1.0, both in the world and in the preview.
-    opt.preserveCutoutAlpha  = false;
-    opt.coarseMipDetail      = 0.0f;
+    // L0 only: pad alpha=0 hole tiles and leave L1+ at the engine's vanilla
+    // mip chain. Rebuilding higher mips from a padded L0 shifts the alpha-test
+    // threshold LOD of sparse cutouts (the grazing-angle "sky colour" cliff);
+    // preserving the vanilla L1+ chain keeps preview and world at 0.1.0
+    // behaviour while L0 padding + span/512 inset still guards close-up seams.
+    opt.mipLevels            = 1;
     auto const tiles = atlas_edge_pad::detectTiles(input, opt.tileSize, opt.alphaMin);
     if (tiles.empty()) {
         out.lastError = "no valid tiles detected";
@@ -101,8 +101,9 @@ bool padContainer(::mce::TextureContainer& container, Status& out) {
         return false;
     }
 
-    // Write back each rebuilt mip level.  Only mStorage (the pixel blob) is
-    // replaced; description, hash and ImageResource structure stay intact.
+    // Write back L0 only (res.mips.size() == 1); L1+ mStorage stay untouched.
+    // Only mStorage (the pixel blob) is replaced; description, hash and
+    // ImageResource structure stay intact.
     uint32_t written = 0;
     for (uint32_t level = 0; level < levels && level < res.mips.size(); ++level) {
         ::cg::ImageBuffer const* img = storage->getImage(level);

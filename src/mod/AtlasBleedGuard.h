@@ -2,10 +2,10 @@
 
 // StructFix self-owned terrain-atlas edge-bleed guard.
 // This is the ONLY place in StructFix that hooks atlas.terrain uploads: it
-// pads alpha=0 holes with the nearest visible edge colour and rebuilds the mip
-// chain so structure-preview sampling never mixes in uninitialised hole RGB.
-// Tile grid, UV coordinates, ImageResource structure and fluid blits are
-// untouched.  Algorithm lives in AtlasEdgePad.{h,cpp} (also StructFix-owned).
+// pads alpha=0 holes in L0 with the nearest visible edge colour so preview
+// bilinear sampling never mixes in uninitialised hole RGB. Higher mip levels,
+// tile grid, UV coordinates, ImageResource structure and fluid blits are
+// untouched (vanilla mip chain kept). Algorithm lives in AtlasEdgePad.{h,cpp}.
 //
 // Future compatibility: if an external full-game atlas fix rewrites the atlas
 // and global UVs so that no uninitialised holes remain, this guard can yield
