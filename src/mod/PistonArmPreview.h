@@ -315,10 +315,10 @@ float pistonAnimDuration();
 void  resetPistonVisuals();
 
 // Per-vertex ambient occlusion for the static preview mesh (vanilla "smooth
-// lighting" look).  OFF (default, config.json "smoothLight") = uniform face
-// brightness as before; ON = the vanilla AO curve (1.0/0.8/0.6/0.5) baked
-// into vertex colours at mesh-build time, reusing the face-culling cover
-// cache for occluder queries.  Toggling it bumps the same rebuild epoch as
+// lighting" look).  ON by default (config.json "smoothLight") = the vanilla AO
+// curve (1.0/0.8/0.6/0.5) baked into vertex colours at mesh-build time,
+// reusing the face-culling cover cache for occluder queries; OFF = uniform
+// face brightness as before.  Toggling it bumps the same rebuild epoch as
 // the directional-light switch, so a switch rebuilds the static mesh and
 // redraws moving blocks without a restart.
 bool smoothLight();

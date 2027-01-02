@@ -57,7 +57,9 @@ powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1 -NoBuild -Package
 
 `rule feedback false` 抑制全服播报与 `on/off`、`obmute on/off` 回执；`status` 与 `rule` 回执始终可见。
 
-`rule preview smoothlight`（默认关）= 静态预览网格的逐顶点环境光遮蔽（原版"平滑光照"观感）：角落与凹陷处变暗，亮度曲线按原版 1.0/0.8/0.6/0.5，与面向系数相乘。只有完整不透明方块产生遮蔽（玻璃、树叶、台阶等不投射）；接收端按原版模型规则排除：中继器/比较器（贴合 1.26.60 世界实测）、火把族与十字模型植物（原版模型写死 `ambientocclusion: false`）不接收 AO，其余（台阶、红石粉、铁轨、压力板等）正常接收。切换即时重建网格，配置持久化。
+`rule preview smoothlight`（默认开）= 静态预览网格的逐顶点环境光遮蔽（原版"平滑光照"观感）：角落与凹陷处变暗，亮度曲线按原版 1.0/0.8/0.6/0.5，与面向系数相乘。只有完整不透明方块产生遮蔽（玻璃、树叶、台阶等不投射）；接收端按原版模型规则排除：中继器/比较器（贴合 1.26.60 世界实测）、火把族与十字模型植物（原版模型写死 `ambientocclusion: false`）不接收 AO，其余（台阶、红石粉、铁轨、压力板等）正常接收。切换即时重建网格，配置持久化。
+
+`rule preview pistonduration <gt>`（默认 4 gt，范围 0~4，0 = 关闭）= 自绘平滑活塞臂与移动方块的动画时长（游戏刻）。
 
 `rule preview supersample`（默认关，config 键 `shotSupersample`）= F9 透明 PNG 导出的 16× RGSS 抖动超采样：开启时黑/白底各采 16 个均匀分布于 ±3/8 物理像素的子像素偏移，float 域平均后解 straight alpha，斜边与 alpha-test 边缘更平滑；关闭时每底仅 1 帧，出图更快。两档都保留自动裁切 bbox 与活塞视觉时钟冻结，且采样数在按 F9 时锁定，截图途中切换规则不会影响当前图片。超采样不改变 mip 等级，也不影响实时预览锯齿。
 

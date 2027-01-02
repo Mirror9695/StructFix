@@ -342,7 +342,7 @@ void SilenceManager::loadConfig(std::string const& path) {
     // Shared key "pistonDuration" in config.json; applied to the preview
     // module's visual clock (PistonArmPreview::setPistonAnimDuration).
     {
-        float dur = 2.0f;
+        float dur = 4.0f;
         std::size_t vp = 0;
         if (findJsonValuePos(content, "pistonDuration", vp)) {
             try {
@@ -353,17 +353,21 @@ void SilenceManager::loadConfig(std::string const& path) {
             } catch (...) {
             }
         }
+        // configVersion < 15: old defaults were 2 gt and smoothLight = false;
+        // migrate old configs to the new defaults (4 gt, smoothLight on).
+        if (configVersion < 15) dur = 4.0f;
         if (dur < 0.0f) dur = 0.0f;
-        if (dur > 4.0f) dur = 4.0f; // v0.5.3-v19.8.1: range 0..4 ticks
+        if (dur > 4.0f) dur = 4.0f; // range 0..4 ticks
         ::structfix::max_preview::setPistonAnimDuration(dur);
     }
-    // Per-vertex ambient occlusion ("smooth lighting").  Default false:
-    // uniform face brightness, the historical look.
+    // Per-vertex ambient occlusion ("smooth lighting").  Default true
+    // (configVersion < 15 migrates old configs from the historical false).
     // (The retired "directionLight" key is ignored if still present in an old
     // config.json -- the switch itself was removed on 2027-01-02 after
     // measurement showed both modes rendered identically.)
     {
-        bool const on = readJsonBool(content, "smoothLight", false);
+        bool on = readJsonBool(content, "smoothLight", true);
+        if (configVersion < 15) on = true;
         ::structfix::max_preview::setSmoothLight(on);
     }
     // Preview rule toggles persist too, so "/structfix rule preview ..." choices
@@ -389,7 +393,7 @@ void SilenceManager::saveConfig() const {
         return;
     }
     out << "{\n"
-        << "  \"configVersion\": 14,\n"
+        << "  \"configVersion\": 15,\n"
         << "  \"enabled\": " << (filterEnabled() ? "true" : "false") << ",\n"
         << "  \"freezeTicks\": " << freezeTicks() << ",\n"
         << "  \"observerTicks\": " << observerTicks() << ",\n"

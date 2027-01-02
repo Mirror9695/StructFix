@@ -225,7 +225,7 @@ std::unordered_map<std::uint64_t, PistonVisual> g_pistonVisuals;
 // Lock-free empty check for hot per-frame readers (e.g. hidden signature):
 // zero when the map is empty, maintained under g_visualMutex.
 std::atomic<unsigned> g_pistonVisualCount{0};
-std::atomic<float> g_pistonDurationTicks{2.0f}; // game ticks (0 = disabled)
+std::atomic<float> g_pistonDurationTicks{4.0f}; // game ticks (0 = disabled)
 
 // Per-piston, per-cell moving-block capture.  A leg captures
 // the payload + cell(s) from the native moving_block BE and the proxy is

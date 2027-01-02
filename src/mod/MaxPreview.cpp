@@ -194,7 +194,7 @@ std::atomic<unsigned> g_dirLightEpoch{0};
 // Baked into vertex colours at build time; toggling it bumps the SAME
 // g_dirLightEpoch (the epoch now means "shading-relevant mesh version"),
 // which forces the full rebuild the AO bake needs.
-std::atomic<bool> g_smoothLight{false};
+std::atomic<bool> g_smoothLight{true};
 void logLine(std::string const& text);
 // True while the F10 block-entity pass draws (declared here so the inline
 // helpers above the anon namespace can use it; defined below).

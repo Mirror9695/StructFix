@@ -313,14 +313,14 @@ void registerCommand() {
         [](::CommandOrigin const& origin, ::CommandOutput& output) {
             ::structfix::max_preview::setShotSupersample(true);
             ::structfix::SilenceManager::getInstance().saveConfig();
-            reply(origin, output, "截图16x超采样：开（F9 采 16x RGSS）", "Shot 16x supersample: true");
+            reply(origin, output, "截图16x超采样：开", "Shot 16x supersample: true");
         }
     );
     cmd.overload().text("rule").text("preview").text("supersample").text("false").execute(
         [](::CommandOrigin const& origin, ::CommandOutput& output) {
             ::structfix::max_preview::setShotSupersample(false);
             ::structfix::SilenceManager::getInstance().saveConfig();
-            reply(origin, output, "截图16x超采样：关（F9 单采样差分）", "Shot 16x supersample: false");
+            reply(origin, output, "截图16x超采样：关", "Shot 16x supersample: false");
         }
     );
 }

@@ -5,7 +5,8 @@
 - 修复不满格水/岩浆上方紧贴不透明完整方块时顶面被错误剔除（#4）：顶面只被正上方同种液体剔除（垂直水柱），不透明方块不再剔除顶面；底面一定贴格、侧面一定贴格，仍按原规则被不透明完整方块剔除
 - UV 防缝兜底改为三层动态选档：`AtlasBleedGuard` 为 `atlas.terrain` 记录上传代次与最近一次是否补洞（L2 已补洞/重建 mip → `span/512`；L3 被跳过或失败 → `span/256`，沿用历史验证值；L1 AtlasPad 预留为 0），切换时日志输出 `[StructFix][uv] inset layer -> span/N`；图集代次变化时刷新图集尺寸缓存与流体 tile UV，兼容多人服务器资源包替换图集
 - F9 抓帧防呆：采样阶段再按 F9 取消本次抓帧（已进入求解/保存阶段则不打断）；窗口失焦或退出全屏自动取消采样；非 F10 全屏预览按 F9 直接忽略并记日志，避免误抓当前界面
-- 发布包：`bin/structfix-0.1.3.zip`，SHA-256 `261dbc7f7e7e1633b358fa0e391cd99dbd15b7aa29924d66a0c541569ed03a39`
+- `rule preview supersample` 回执去掉括号说明，仅保留「截图16x超采样：开/关」；默认配置变更：平滑光照默认开启（`smoothLight=true`），活塞动画默认 4 gt（`pistonDuration=4`）；旧配置（`configVersion < 15`）一次性迁移到新默认
+- 发布包：`bin/structfix-0.1.3.zip`，SHA-256 `75f777b9968e330aaa32cd1ddaae580c6a7e7d5c16dd3367e87720aab5808b14`
 
 ## 0.1.2 (2027-01-01)
 
