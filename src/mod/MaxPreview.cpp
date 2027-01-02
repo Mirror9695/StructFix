@@ -1,4 +1,5 @@
 #include "mod/MaxPreview.h"
+#include "mod/AtlasBleedGuard.h"
 #include "mod/PistonArmPreview.h"
 #include "mod/PreviewCommon.h"
 #include "mod/SilenceManager.h"
@@ -142,15 +143,23 @@
 namespace structfix::max_preview {
 
 // Shared UV inset divisor, read by PistonArmPreview.cpp.
-// AtlasBleedGuard pads the 16px alpha=0 holes with nearest visible edge colour
-// and rebuilds all mips, removing mip pollution.  Over half of adjacent tile
-// borders are still tightly packed (no hole to bleed into), so a span/512 inset
-// is required to hide the hairline seams at exact tile boundaries (verified by
-// visual sweep: span/1024 still showed seams, span/512 is clean).
+// Shared UV inset divisor, read by PistonArmPreview.cpp.
+//
+// Three-layer edge-seam fallback (highest effective layer wins, decided per
+// atlas.terrain generation by uvEdgeInsetDiv()):
+//   L1 AtlasPad (future, padded atlas): inset 0 / float-noise only.
+//   L2 AtlasBleedGuard padded alpha=0 holes + rebuilt mips: span/512 hairline
+//      guard (tightly packed tile borders still need a sub-texel inset).
+//   L3 span-only fallback (AtlasBleedGuard skipped/failed, e.g. a server
+//      resource pack replaces atlas.terrain with a non-16px/other-format
+//      atlas): span/256, the value verified stable in <= 0.1.1 when UV inset
+//      alone was the only edge-seam guard.
 // The same divisor is applied proportionally to the standalone 128x32 piston
 // arm sheet so its edge completeness matches adjacent preview blocks.
-constexpr float kUvEdgeInsetDiv = 512.0f;
-float uvEdgeInsetDiv() { return kUvEdgeInsetDiv; }
+[[maybe_unused]] constexpr float kUvEdgeInsetDivAtlasPad = 0.0f;
+constexpr float kUvEdgeInsetDivHoleFill = 512.0f;
+constexpr float kUvEdgeInsetDivSpanOnly = 256.0f;
+float uvEdgeInsetDiv();
 
 int psoSwappedCount();
 
@@ -4694,6 +4703,7 @@ void clampAtlasUVs(std::vector<glm::vec2>& uv, std::vector<glm::vec2> const& uv1
         float const su = uMax - uMin;
         float const sv = vMax - vMin;
         if (!(su > 0.0f) || !(sv > 0.0f)) continue;
+        float const insetDiv = uvEdgeInsetDiv();
         // Texel counts from the real atlas size (non-square atlas!).
         float const tuF = su * static_cast<float>(g_atlasTexW > 0 ? g_atlasTexW : 2048);
         float const tvF = sv * static_cast<float>(g_atlasTexH > 0 ? g_atlasTexH : 1024);
@@ -4708,10 +4718,10 @@ void clampAtlasUVs(std::vector<glm::vec2>& uv, std::vector<glm::vec2> const& uv1
                         "su={:.6f} sv={:.6f} atlas={}x{} tuF={:.2f} tvF={:.2f} tu={} tv={} "
                         "inset={:.5f} texel (span/{:.0f})",
                         q / 4, uMin, uMax, vMin, vMax, su, sv, g_atlasTexW, g_atlasTexH, tuF, tvF, tu, tv,
-                        kUvEdgeInsetDiv > 0.0f
-                            ? (su / kUvEdgeInsetDiv) * static_cast<float>(g_atlasTexW > 0 ? g_atlasTexW : 2048)
+                        insetDiv > 0.0f
+                            ? (su / insetDiv) * static_cast<float>(g_atlasTexW > 0 ? g_atlasTexW : 2048)
                             : 0.0f,
-                        kUvEdgeInsetDiv);
+                        insetDiv);
                 }
             } catch (...) {}
         }
@@ -4727,12 +4737,13 @@ void clampAtlasUVs(std::vector<glm::vec2>& uv, std::vector<glm::vec2> const& uv1
             }
             continue;
         }
-        // AtlasBleedGuard pads the 16px holes and rebuilds mips; kUvEdgeInsetDiv
-        // now applies only a tiny sub-texel inset to reduce bilinear bleed across
+        // AtlasBleedGuard pads the 16px holes and rebuilds mips; the active
+        // inset divisor (span/512 hole-fill guard, span/256 span-only fallback)
+        // then applies a sub-texel inset to reduce bilinear bleed across
         // tightly packed tile borders (no hole exists there to bleed into).
         // Quad positions are untouched.
-        float const eu = kUvEdgeInsetDiv > 0.0f ? su * (1.0f / kUvEdgeInsetDiv) : 0.0f;
-        float const ev = kUvEdgeInsetDiv > 0.0f ? sv * (1.0f / kUvEdgeInsetDiv) : 0.0f;
+        float const eu = insetDiv > 0.0f ? su * (1.0f / insetDiv) : 0.0f;
+        float const ev = insetDiv > 0.0f ? sv * (1.0f / insetDiv) : 0.0f;
         for (size_t k = 0; k < 4; ++k) {
             uv[q + k].x = std::clamp(uv[q + k].x, uMin + eu, uMax - eu);
             uv[q + k].y = std::clamp(uv[q + k].y, vMin + ev, vMax - ev);
@@ -6499,6 +6510,24 @@ void drawOverlayImpl(
 
     // Resolve the applied pack's animated fluid atlas tiles (before building).
     if (!g_fluidTileUVLoaded) refreshFluidAtlasTiles();
+    // A new atlas.terrain upload (resource pack / server resource pack) can
+    // change the atlas pixel size, fluid tile UVs and which UV edge layer is
+    // active; refresh the cached atlas size whenever AtlasBleedGuard saw an
+    // upload (it bumps a generation counter for padded AND skipped uploads).
+    {
+        static std::atomic<uint32_t> s_seenGen{0};
+        static std::atomic<bool>     s_haveSeen{false};
+        uint32_t const gen  = ::structfix::atlas_bleed_guard::generation();
+        bool const     have = s_haveSeen.load(std::memory_order_relaxed);
+        if (!have) {
+            s_haveSeen.store(true, std::memory_order_relaxed);
+            s_seenGen.store(gen, std::memory_order_relaxed);
+        } else if (gen != s_seenGen.load(std::memory_order_relaxed)) {
+            s_seenGen.store(gen, std::memory_order_relaxed);
+            refreshFluidAtlasTiles();
+            logLine(fmt::format("atlas.terrain upload #{} -> refreshed atlas size / fluid tile UVs", gen));
+        }
+    }
     // a resource-pack change (applied/reloaded in-game) moves
     // the atlas tiles; the arm texture cache (pistonArm*.png) was resolved
     // against the OLD pack and would keep pointing at the old / placeholder
@@ -8220,5 +8249,35 @@ void restoreF10TileLightAfterArm() {
 // PistonArmPreview.cpp).  g_atlasTexW/H live in the anonymous namespace above.
 int uvAtlasTexW() { return g_atlasTexW > 0 ? g_atlasTexW : 2048; }
 int uvAtlasTexH() { return g_atlasTexH > 0 ? g_atlasTexH : 1024; }
+
+// Three-layer UV edge-seam fallback, recomputed only when AtlasBleedGuard sees
+// a new atlas.terrain upload (generation bump).  L1 AtlasPad is not available
+// yet (no padded-atlas detection), so the choice is L2 hole-fill (span/512)
+// when the latest upload was padded, else L3 span-only (span/256).
+float uvEdgeInsetDiv() {
+    static std::atomic<uint32_t> s_seenGen{0xFFFFFFFFu};
+    static std::atomic<float>    s_div{0.0f};
+    uint32_t const gen  = ::structfix::atlas_bleed_guard::generation();
+    uint32_t const seen = s_seenGen.load(std::memory_order_acquire);
+    if (gen != seen || s_div.load(std::memory_order_relaxed) == 0.0f) {
+        bool const padded = ::structfix::atlas_bleed_guard::lastPadded();
+        // L1 AtlasPad hook point: when a padded atlas is detected in the
+        // future, return kUvEdgeInsetDivAtlasPad (0) here.
+        float const div  = padded ? kUvEdgeInsetDivHoleFill : kUvEdgeInsetDivSpanOnly;
+        float const prev = s_div.exchange(div, std::memory_order_acq_rel);
+        s_seenGen.store(gen, std::memory_order_release);
+        if (prev != div) {
+            try {
+                if (auto mod = ::ll::mod::NativeMod::current()) {
+                    mod->getLogger().info(
+                        "[StructFix][uv] inset layer -> span/{} (atlas generation {}, AtlasBleedGuard {})",
+                        static_cast<int>(div), gen, padded ? "padded" : "not-padded/span-only fallback");
+                }
+            } catch (...) {
+            }
+        }
+    }
+    return s_div.load(std::memory_order_acquire);
+}
 
 } // namespace structfix::max_preview

@@ -31,4 +31,13 @@ struct Status {
 
 Status status();
 
+// Monotonic counter bumped on every atlas.terrain upload observed (padded or
+// skipped).  Consumers (MaxPreview UV layer choice / atlas size cache) compare
+// it to detect a resource-pack or server-resource-pack atlas replacement.
+uint32_t generation();
+// Whether the most recent atlas.terrain upload was padded successfully.
+// false before the first upload and after any skipped/failed upload -> the
+// caller falls back to the span-only UV inset layer (span/256).
+bool lastPadded();
+
 } // namespace structfix::atlas_bleed_guard

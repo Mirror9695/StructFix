@@ -1411,8 +1411,8 @@ void appendArmGeometry(::mce::MeshData& data, int facing, float ext, glm::vec3 c
         glm::vec2 mx = norm(static_cast<float>(x1), static_cast<float>(y1));
         float u0 = mn.x, v0 = mn.y, u1 = mx.x, v1 = mx.y;
         float const div = uvEdgeInsetDiv();
-        float const eu  = (u1 - u0) / div;
-        float const ev  = (v1 - v0) / div;
+        float const eu  = div > 0.0f ? (u1 - u0) / div : 0.0f;
+        float const ev  = div > 0.0f ? (v1 - v0) / div : 0.0f;
         mn = glm::vec2{u0 + eu, v0 + ev};
         mx = glm::vec2{u1 - eu, v1 - ev};
         return {mn, mx};

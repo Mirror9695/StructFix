@@ -97,10 +97,11 @@ class BlockSource;
 namespace structfix::max_preview {
 
 // shared UV edge inset + atlas size.
-// - uvEdgeInsetDiv: shared span/512 inset divisor used proportionally by both
-//   terrain-atlas quads and the standalone 128x32 piston-arm sheet, so their
-//   edge completeness matches.  AtlasBleedGuard separately pads the 16px
-//   holes and rebuilds mips.
+// - uvEdgeInsetDiv: dynamic three-layer inset divisor (AtlasPad padded atlas
+//   -> 0; AtlasBleedGuard hole-fill + rebuilt mips -> span/512; skipped/failed
+//   upload -> span/256 span-only fallback), used proportionally by both
+//   terrain-atlas quads and the standalone 128x32 piston-arm sheet so their
+//   edge completeness matches.
 // - uvAtlasTexW/H: terrain-atlas pixel sizes (dynamically read at runtime).
 float uvEdgeInsetDiv();
 int  uvAtlasTexW();

@@ -1,6 +1,7 @@
 #include "AtlasBleedGuard.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -31,6 +32,8 @@ constexpr char const* kTerrainAtlasKey = "atlas.terrain";
 
 std::mutex g_statusMutex;
 Status     g_status;
+std::atomic<uint32_t> g_generation{0};
+std::atomic<bool>     g_lastPadded{false};
 
 ll::io::Logger& log() {
     return ll::mod::NativeMod::current()->getLogger();
@@ -154,6 +157,10 @@ LL_AUTO_TYPE_INSTANCE_HOOK(
         g_status.paddedUploads  = totalPadded;
         g_status.skippedUploads = totalSkipped;
     }
+    // Publish the new layer state BEFORE bumping the generation so consumers
+    // that see the new generation also see the matching lastPadded value.
+    g_lastPadded.store(padded, std::memory_order_release);
+    g_generation.fetch_add(1, std::memory_order_acq_rel);
     try {
         if (padded) {
             log().info(
@@ -175,5 +182,9 @@ Status status() {
     std::lock_guard lock(g_statusMutex);
     return g_status;
 }
+
+uint32_t generation() { return g_generation.load(std::memory_order_acquire); }
+
+bool lastPadded() { return g_lastPadded.load(std::memory_order_acquire); }
 
 } // namespace structfix::atlas_bleed_guard
