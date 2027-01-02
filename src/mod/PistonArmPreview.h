@@ -98,10 +98,12 @@ namespace structfix::max_preview {
 
 // shared UV edge inset + atlas size.
 // - uvEdgeInsetDiv: dynamic three-layer inset divisor (AtlasPad padded atlas
-//   -> 0; AtlasBleedGuard hole-fill + rebuilt mips -> span/512; skipped/failed
-//   upload -> span/256 span-only fallback), used proportionally by both
-//   terrain-atlas quads and the standalone 128x32 piston-arm sheet so their
-//   edge completeness matches.
+//   -> 0; AtlasBleedGuard hole-fill -> span/512; skipped/failed upload ->
+//   span/256 span-only fallback), used by terrain-atlas quads and moving-block
+//   tessellation.  The standalone piston-arm sheet does NOT use it anymore:
+//   it binds the private padded sheet (PistonArmSheetPad.h, 128x128, 4 px
+//   edge-colour slots, ZERO UV inset) and only falls back to the vanilla
+//   128x32 sheet + span/512 inset until that texture is registered.
 // - uvAtlasTexW/H: terrain-atlas pixel sizes (dynamically read at runtime).
 float uvEdgeInsetDiv();
 int  uvAtlasTexW();

@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "AtlasEdgePad.h"
+#include "mod/PistonArmSheetPad.h"
 
 #include "ll/api/memory/Hook.h"
 #include "ll/api/mod/NativeMod.h"
@@ -160,6 +161,16 @@ LL_AUTO_TYPE_INSTANCE_HOOK(
     ::std::string_view        identifier
 ) {
     std::string const name = location.mPath->value;
+    // Piston-arm sheets: register our padded private copy (zero-inset preview
+    // sampling) BEFORE the vanilla upload proceeds; the vanilla texture itself
+    // stays byte-identical (world piston arms are unaffected).
+    if (int const armIdx = ::structfix::arm_sheet_pad::vanillaIndex(name.c_str()); armIdx >= 0) {
+        try {
+            ::structfix::arm_sheet_pad::onVanillaSheetUploaded(armIdx, *this, container);
+        } catch (...) {
+        }
+        return origin(location, std::move(container), identifier);
+    }
     if (name.find(kTerrainAtlasKey) == std::string::npos) {
         return origin(location, std::move(container), identifier);
     }

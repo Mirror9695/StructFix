@@ -9,7 +9,8 @@
 - F9 抓帧防呆：采样阶段再按 F9 取消本次抓帧（已进入求解/保存阶段则不打断）；窗口失焦或退出全屏自动取消采样；非 F10 全屏预览按 F9 直接忽略并记日志，避免误抓当前界面
 - `rule preview supersample` 回执去掉括号说明，仅保留「截图16x超采样：开/关」；默认配置变更：平滑光照默认开启（`smoothLight=true`），活塞动画默认 4 gt（`pistonDuration=4`）；旧配置（`configVersion < 15`）一次性迁移到新默认
 - 修复在结构编辑器文本框（名称、范围、偏移等）输入时数字 0~6 与 F 会旋转视角并吞掉字符：窗口模式优先读取原版 `StructureEditorScreenController::mTextBoxEditing`，文本编辑中不响应视角热键（F10 全屏预览不受影响）
-- 发布包：`bin/structfix-0.1.3.zip`，SHA-256 `82a42ee611da2030fe14cc059ab2fa8be2fa9c92b2bc24ff6e7b8f738e94ff7e`
+- 修复活塞臂预览在 AtlasPad / 引擎 padded atlas 生效时出现接缝：新增私有 padding 活塞臂贴图 `PistonArmSheetPad`——在原版 `pistonArm.png` / `pistonArmSticky.png` 上传时同步生成一张 128×128 的独立贴图（16 个 face rect 重排为互不接触的槽位、每槽四周 4px 沿色外扩），注册到 `textures/structfix/pistonArm*Padded.png`；预览优先绑定该贴图并实现活塞臂 UV **零内缩**，原版贴图逐字节不变（世界中活塞臂不受影响）。原版贴图兜底路径的内缩固定为 `span/512`，不再跟随地形图集的动态内缩（此前正是这一耦合在 AtlasPad 生效时把活塞臂内缩一并归零而暴露接缝）
+- 发布包：`bin/structfix-0.1.3.zip`，SHA-256 `82a42ee611da2030fe14cc059ab2fa8be2fa9c92b2bc24ff6e7b8f738e94ff7e`（活塞臂 padded sheet 修复后需重新打包，SHA 以重打包为准）
 
 ## 0.1.2 (2027-01-01)
 

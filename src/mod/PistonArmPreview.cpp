@@ -1,4 +1,5 @@
 #include "mod/PistonArmPreview.h"
+#include "mod/PistonArmSheetPad.h"
 #include "mod/PreviewCommon.h"
 
 #include "mc/client/gui/screens/ScreenContext.h"
@@ -1228,6 +1229,15 @@ glm::mat4 facingRollMatrix(int facing) {
 constexpr float kTexW = 128.0f;
 constexpr float kTexH = 32.0f;
 
+// Which UV table appendArmGeometry must use while building the CURRENT
+// template (set right before buildTemplate; see drawPistonArmsBatch):
+//   0 = vanilla 128x32 sheet + span/512 proportional inset (fallback, when
+//       the padded sheet has not been registered yet);
+//   1 = StructFix padded 128x128 sheet (arm_sheet_pad::paddedRect), zero UV
+//       inset -- every rect sits in a 4 px edge-colour slot so bilinear and
+//       mip sampling never bleed across rects.
+int g_armUvMode = 0;
+
 
 // v0.5.3-v19.4.57: local copy of the safe-memory probe (MaxPreview.cpp has
 // its own static readableWindow with the same logic); used to validate the
@@ -1266,6 +1276,11 @@ struct ArmRenderCache {
     // piston), [1] pistonArmSticky.png (sticky piston).
     std::optional<::mce::TexturePtr>  armTex[2]{};
     bool                              armsResolved[2]{false, false};
+    // Which sheet armTex[texIndex] holds: 0 = vanilla 128x32 (span/512 inset
+    // fallback), 1 = StructFix padded 128x128 (zero inset), -1 = unresolved.
+    // Invalidated together with armTex (pack reload); mode 0 keeps an
+    // opportunistic upgrade path to mode 1 once the padded sheet appears.
+    int                               sheetMode[2]{-1, -1};
     // textureVariant[0] = normal arm texture, [1] = sticky arm texture;
     // built lazily and invalidated together with armTex (pack reload).
     std::optional<std::variant<std::monostate, ::mce::TexturePtr, ::mce::ClientTexture, ::mce::ServerTexture>> textureVariant[2]{};
@@ -1322,7 +1337,6 @@ void appendArmGeometry(::mce::MeshData& data, int facing, float ext, glm::vec3 c
     glm::mat3 const rot3(glm::mat3(facingMatrix(facing) * facingRollMatrix(facing)));
     unsigned const  white = 0xffffffffu;
 
-    auto norm = [](float x, float y) { return glm::vec2{x / kTexW, y / kTexH}; };
     // v0.5.3-v19.4.51: the pistonArm.png sheet is a simple face atlas (user's
     // spec): red = top face, blue = bottom face, green = side faces (bright
     // green / dark green alternate per side).  Rectangles measured from the
@@ -1348,9 +1362,9 @@ void appendArmGeometry(::mce::MeshData& data, int facing, float ext, glm::vec3 c
     // way compared with the unmirrored basis (180 deg is mirror-invariant).
     auto emitFace = [&](Box const& b, glm::vec3 const& nLocal, glm::vec3 const& e1, glm::vec3 const& e2,
                         glm::vec2 const& uvMin, glm::vec2 const& uvMax, int rot, bool mirror) {
-        // the rects are already inset by pairUV()/insetRect() below
-        // (same span/512 rule as the static preview mesh, in this sheet's own
-        // texel units: 1/512 of each rect's texel count per side).
+        // the rects already carry their edge handling from pairUV() below:
+        // padded sheet (mode 1) = exact rect bounds, zero inset; vanilla
+        // fallback (mode 0) = span/512 proportional inset per side.
         glm::vec2 const insMin = uvMin;
         glm::vec2 const insMax = uvMax;
         glm::vec3 const c  = (b.lo + b.hi) * 0.5f;
@@ -1402,40 +1416,59 @@ void appendArmGeometry(::mce::MeshData& data, int facing, float ext, glm::vec3 c
     // the corrected bindings.)
     // region A (16 px strips) -> 16x4x16 plate: red/blue 16x16 at x16..31 /
     // x32..47 y0..15; sides four 16x4 strips y16..19 in order +X,-X,+Z,-Z.
-    // Every rect is inset on BOTH sides by span / uvEdgeInsetDiv() (span/512),
-    // the same proportional inset terrain-atlas quads use.  The previous
-    // 1/512-texel fixed inset left this sheet visually sharper than adjacent
-    // inset blocks, acting as a ruler that exposed their trimmed edges.
-    auto pairUV = [&](int x0, int y0, int x1, int y1) -> std::pair<glm::vec2, glm::vec2> {
-        glm::vec2 mn = norm(static_cast<float>(x0), static_cast<float>(y0));
-        glm::vec2 mx = norm(static_cast<float>(x1), static_cast<float>(y1));
-        float u0 = mn.x, v0 = mn.y, u1 = mx.x, v1 = mx.y;
-        float const div = uvEdgeInsetDiv();
-        float const eu  = div > 0.0f ? (u1 - u0) / div : 0.0f;
-        float const ev  = div > 0.0f ? (v1 - v0) / div : 0.0f;
-        mn = glm::vec2{u0 + eu, v0 + ev};
-        mx = glm::vec2{u1 - eu, v1 - ev};
+    // UV mode 1 (StructFix padded sheet): rects come from
+    // arm_sheet_pad::paddedRect() in the 128x128 padded layout and the inset
+    // is ZERO -- each rect sits in its own 4 px edge-colour slot, so bilinear
+    // and mip sampling can never bleed across rects.
+    // UV mode 0 (vanilla 128x32 sheet fallback): rects come from
+    // arm_sheet_pad::sourceRect() with the same proportional span/512 inset
+    // the static preview uses (the previous 1/512-texel fixed inset left this
+    // sheet visually sharper than adjacent inset blocks, acting as a ruler
+    // that exposed their trimmed edges).
+    auto pairUV = [&](int idx) -> std::pair<glm::vec2, glm::vec2> {
+        if (g_armUvMode == 1) {
+            auto const& r = ::structfix::arm_sheet_pad::paddedRect(idx);
+            return {
+                {static_cast<float>(r.x0) / ::structfix::arm_sheet_pad::kSheetW,
+                 static_cast<float>(r.y0) / ::structfix::arm_sheet_pad::kSheetH},
+                {static_cast<float>(r.x1) / ::structfix::arm_sheet_pad::kSheetW,
+                 static_cast<float>(r.y1) / ::structfix::arm_sheet_pad::kSheetH}
+            };
+        }
+        auto const& r = ::structfix::arm_sheet_pad::sourceRect(idx);
+        glm::vec2   mn{static_cast<float>(r.x0) / kTexW, static_cast<float>(r.y0) / kTexH};
+        glm::vec2   mx{static_cast<float>(r.x1) / kTexW, static_cast<float>(r.y1) / kTexH};
+        // FIXED span/512: the vanilla arm sheet has NO padding, so this inset
+        // must NOT follow the terrain-atlas divisor (which drops to 0 when the
+        // engine/AtlasPad padded atlas is active -- that coupling was exactly
+        // what exposed the arm seams).  Once the padded sheet is registered
+        // the preview switches to mode 1 with zero inset instead.
+        constexpr float kVanillaInsetDiv = 512.0f;
+        float const     eu               = (mx.x - mn.x) / kVanillaInsetDiv;
+        float const     ev               = (mx.y - mn.y) / kVanillaInsetDiv;
+        mn = glm::vec2{mn.x + eu, mn.y + ev};
+        mx = glm::vec2{mx.x - eu, mx.y - ev};
         return {mn, mx};
     };
-    auto const [colTopMin, colTopMax] = pairUV(16, 0, 32, 16);
-    auto const [colBotMin, colBotMax] = pairUV(32, 0, 48, 16);
-    auto const [colSXpMin, colSXpMax] = pairUV(0, 16, 16, 20);
-    auto const [colSXnMin, colSXnMax] = pairUV(16, 16, 32, 20);
-    auto const [colSZpMin, colSZpMax] = pairUV(32, 16, 48, 20);
-    auto const [colSZnMin, colSZnMax] = pairUV(48, 16, 64, 20);
+    auto const [colTopMin, colTopMax] = pairUV(0);
+    auto const [colBotMin, colBotMax] = pairUV(1);
+    auto const [colSXpMin, colSXpMax] = pairUV(2);
+    auto const [colSXnMin, colSXnMax] = pairUV(3);
+    auto const [colSZpMin, colSZpMax] = pairUV(4);
+    auto const [colSZnMin, colSZnMax] = pairUV(5);
     // region B: 4x8x4 rod.  four 4x8 strips at x 64..79, y 4..11.
-    auto const [rodSXpMin, rodSXpMax] = pairUV(64, 4, 68, 12);
-    auto const [rodSXnMin, rodSXnMax] = pairUV(68, 4, 72, 12);
-    auto const [rodSZpMin, rodSZpMax] = pairUV(72, 4, 76, 12);
-    auto const [rodSZnMin, rodSZnMax] = pairUV(76, 4, 80, 12);
+    auto const [rodSXpMin, rodSXpMax] = pairUV(6);
+    auto const [rodSXnMin, rodSXnMax] = pairUV(7);
+    auto const [rodSZpMin, rodSZpMax] = pairUV(8);
+    auto const [rodSZnMin, rodSZnMax] = pairUV(9);
     // region C (6 px strips) -> 6x8x6 column: red/blue 6x6 at x70..75 /
     // x76..81 y18..23; sides four 6x8 strips y24..31 in order +X,-X,+Z,-Z.
-    auto const [pltTopMin, pltTopMax] = pairUV(70, 18, 76, 24);
-    auto const [pltBotMin, pltBotMax] = pairUV(76, 18, 82, 24);
-    auto const [pltSXpMin, pltSXpMax] = pairUV(64, 24, 70, 32);
-    auto const [pltSXnMin, pltSXnMax] = pairUV(70, 24, 76, 32);
-    auto const [pltSZpMin, pltSZpMax] = pairUV(76, 24, 82, 32);
-    auto const [pltSZnMin, pltSZnMax] = pairUV(82, 24, 88, 32);
+    auto const [pltTopMin, pltTopMax] = pairUV(10);
+    auto const [pltBotMin, pltBotMax] = pairUV(11);
+    auto const [pltSXpMin, pltSXpMax] = pairUV(12);
+    auto const [pltSXnMin, pltSXnMax] = pairUV(13);
+    auto const [pltSZpMin, pltSZpMax] = pairUV(14);
+    auto const [pltSZnMin, pltSZnMax] = pairUV(15);
 
     // v0.5.3-v19.4.52: ids 1 and 2 swapped (user: "粗柱和头板互换了") --
     // boxes[0] was drawn with the plate's region C texels and boxes[2] with
@@ -1616,19 +1649,48 @@ bool armResources(
         try {
             auto tg = client.getTextureGroup();
             if (tg) {
-                char const* path = texIndex == 1 ? "textures/entity/pistonarm/pistonArmSticky.png"
-                                                 : "textures/entity/pistonarm/pistonArm.png";
-                ::Core::PathView const pv(path);
-                ::ResourceLocation loc(pv);
-                ::mce::TexturePtr armTex = tg->getTexture(loc, false, std::nullopt, ::cg::TextureSetLayerType::Color);
-                if (texturePtrIsReal(armTex)) {
-                    g_armCache.armTex[texIndex].emplace(std::move(armTex));
+                // TexturePtr has no exported default ctor -- keep the candidate
+                // in std::optional instead.
+                std::optional<::mce::TexturePtr> resolved{};
+                int                              mode = -1;
+                // Preferred: StructFix padded sheet (zero-inset sampling). It
+                // is registered by the uploadTexture hook the moment the
+                // vanilla sheet uploads, so before that it is a placeholder.
+                {
+                    ::Core::PathView const pv(::structfix::arm_sheet_pad::paddedPath(texIndex));
+                    ::ResourceLocation const loc(pv);
+                    ::mce::TexturePtr paddedTex =
+                        tg->getTexture(loc, false, std::nullopt, ::cg::TextureSetLayerType::Color);
+                    if (texturePtrIsReal(paddedTex)) {
+                        resolved.emplace(std::move(paddedTex));
+                        mode = 1;
+                    }
+                }
+                // Fallback: vanilla sheet + span/512 inset (never worse than
+                // the pre-padded behaviour).
+                if (mode < 0) {
+                    ::Core::PathView const pv(::structfix::arm_sheet_pad::vanillaPath(texIndex));
+                    ::ResourceLocation const loc(pv);
+                    ::mce::TexturePtr vanillaTex =
+                        tg->getTexture(loc, false, std::nullopt, ::cg::TextureSetLayerType::Color);
+                    if (texturePtrIsReal(vanillaTex)) {
+                        resolved.emplace(std::move(vanillaTex));
+                        mode = 0;
+                    }
+                }
+                if (mode >= 0) {
+                    g_armCache.armTex[texIndex].emplace(std::move(*resolved));
                     g_armCache.armsResolved[texIndex] = true;
+                    g_armCache.sheetMode[texIndex]    = mode;
                     g_armCache.textureVariant[texIndex].reset();
                     try {
                         if (auto mod = ::ll::mod::NativeMod::current()) {
                             mod->getLogger().info(
-                                "[StructFix][pistonArm] texture resolved: {} (index {})", path, texIndex);
+                                "[StructFix][pistonArm] texture resolved: {} (index {}, sheet mode {})",
+                                mode == 1 ? ::structfix::arm_sheet_pad::paddedPath(texIndex)
+                                          : ::structfix::arm_sheet_pad::vanillaPath(texIndex),
+                                texIndex, mode
+                            );
                         }
                     } catch (...) {}
                 } else {
@@ -1638,13 +1700,41 @@ bool armResources(
                             if (auto mod = ::ll::mod::NativeMod::current()) {
                                 mod->getLogger().info(
                                     "[StructFix][pistonArm] texture {} not ready yet (placeholder) -> fallback atlas this frame",
-                                    path);
+                                    ::structfix::arm_sheet_pad::vanillaPath(texIndex));
                             }
                         } catch (...) {}
                     }
                 }
             }
         } catch (...) {
+        }
+    } else if (g_armCache.sheetMode[texIndex] == 0) {
+        // Vanilla fallback active: opportunistically upgrade to the padded
+        // sheet once it appears.  Throttled (the padded texture is registered
+        // synchronously with the vanilla upload, so in practice either it is
+        // already there or its build failed and retrying is pointless).
+        static std::atomic<int> upgradeAttempt{0};
+        if ((upgradeAttempt.fetch_add(1, std::memory_order_relaxed) % 120) == 0) {
+            try {
+                if (auto tg = client.getTextureGroup()) {
+                    ::Core::PathView const pv(::structfix::arm_sheet_pad::paddedPath(texIndex));
+                    ::ResourceLocation const loc(pv);
+                    ::mce::TexturePtr paddedTex =
+                        tg->getTexture(loc, false, std::nullopt, ::cg::TextureSetLayerType::Color);
+                    if (texturePtrIsReal(paddedTex)) {
+                        g_armCache.armTex[texIndex].emplace(std::move(paddedTex));
+                        g_armCache.sheetMode[texIndex] = 1;
+                        g_armCache.textureVariant[texIndex].reset();
+                        try {
+                            if (auto mod = ::ll::mod::NativeMod::current()) {
+                                mod->getLogger().info(
+                                    "[StructFix][pistonArm] upgraded to padded sheet (index {})", texIndex);
+                            }
+                        } catch (...) {}
+                    }
+                }
+            } catch (...) {
+            }
         }
     }
     if (!(g_armCache.armsResolved[texIndex] && g_armCache.textureVariant[texIndex]
@@ -1665,6 +1755,7 @@ void invalidateArmResourcesLocked() {
     for (int i = 0; i < 2; ++i) {
         g_armCache.armTex[i].reset();
         g_armCache.armsResolved[i] = false;
+        g_armCache.sheetMode[i]    = -1;
         g_armCache.textureVariant[i].reset();
     }
 }
@@ -1738,8 +1829,10 @@ void drawPistonArmsBatch(::MinecraftUIRenderContext& context, ::ScreenContext& s
         } topRestore{wStack, base};
 
         // --- 2. per group: build template, then emit all arms in ONE mesh --
-        // Template cache: last built (facing, extMilli) -> local vertices.
-        struct Template { int facing = -1; int extMilli = -1;
+        // Template cache: last built (facing, extMilli, uvMode) -> local
+        // vertices.  uvMode is part of the key because the padded sheet and
+        // the vanilla fallback use different rect tables.
+        struct Template { int facing = -1; int extMilli = -1; int uvMode = -1;
             std::vector<::glm::vec3> pos; std::vector<::glm::vec4> nrm; std::vector<uint> col; std::vector<::glm::vec2> uv0, uv1; };
         static Template tmpl;
         auto buildTemplate = [&](int facing, float ext) {
@@ -1754,6 +1847,7 @@ void drawPistonArmsBatch(::MinecraftUIRenderContext& context, ::ScreenContext& s
             tmpl.pos = *td.mPositions; tmpl.nrm = *td.mNormals; tmpl.col = *td.mColors;
             tmpl.uv0 = *td.mTextureUVs[0]; tmpl.uv1 = *td.mTextureUVs[1];
             tmpl.facing = facing; tmpl.extMilli = static_cast<int>(std::lround(ext * 1000.0f));
+            tmpl.uvMode = g_armUvMode;
         };
 
         int g = 0;
@@ -1770,7 +1864,12 @@ void drawPistonArmsBatch(::MinecraftUIRenderContext& context, ::ScreenContext& s
                 ++ge;
             int const nArms = ge - g + 1;
 
-            if (tmpl.facing != fac || tmpl.extMilli != em) buildTemplate(fac, ext);
+            int const modeForGroup =
+                g_armCache.sheetMode[stickyIdx] < 0 ? 0 : g_armCache.sheetMode[stickyIdx];
+            if (tmpl.facing != fac || tmpl.extMilli != em || tmpl.uvMode != modeForGroup) {
+                g_armUvMode = modeForGroup;
+                buildTemplate(fac, ext);
+            }
             std::size_t const nLocal = tmpl.pos.size();
             if (nLocal == 0) { g = ge + 1; continue; }
             // appendArmGeometry emits the arm in its LOCAL frame (+Y = push
@@ -2352,9 +2451,13 @@ std::size_t collectHiddenCellsFastAt(
 }
 
 // uvEdgeInsetDiv / uvAtlasTexW / uvAtlasTexH are defined in MaxPreview.cpp
-// inside the same namespace.  Both terrain-atlas quads and the standalone
-// piston-arm sheet apply the same span/512 proportional inset; AtlasBleedGuard
-// separately pads the 16px terrain-atlas holes and rebuilds mips.
+// inside the same namespace.  Terrain-atlas quads and moving-block tessellation
+// apply the dynamic inset (AtlasPad padded atlas -> 0, hole-fill -> span/512,
+// skipped -> span/256); AtlasBleedGuard separately pads the 16px terrain-atlas
+// holes.  The standalone piston-arm sheet no longer follows that divisor: it
+// binds the private padded sheet (PistonArmSheetPad, 4 px edge-colour slots,
+// ZERO inset) and only falls back to the vanilla sheet + span/512 inset while
+// the padded texture has not been registered yet.
 
 
 void collectCarriedPistonArms(double now, std::vector<CarriedPistonArm>& out) {
